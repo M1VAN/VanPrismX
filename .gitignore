@@ -7,6 +7,11 @@ GEMINI.md
 .gemini/
 .cursor/
 .copilot/
+.zed/
+.clangd
+.clang-tidy
+.clang-format
+.obsidian/
 *.rules
 *.prompt
 docs/
