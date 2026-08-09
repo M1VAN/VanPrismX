@@ -1,0 +1,128 @@
+#pragma once
+
+// Include volk before Vulkan or VMA!
+#include <volk.h>
+
+#include "core/platform/window.h"
+
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#include <vk_mem_alloc.h>
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace vpx::rhi {
+
+enum class ContextError : uint8_t {
+    VolkInitFailed,
+    InstanceCreationFailed,
+    DebugMessengerFailed,
+    SurfaceCreationFailed,
+    NoSuitableGpuFound,
+    LogicalDeviceCreationFailed,
+    AllocatorInitFailed
+};
+
+[[nodiscard]] std::string_view ContextErrorToString(ContextError error) noexcept;
+
+struct ContextCreateInfo {
+    const core::Window* window = nullptr;
+    std::string_view appName = "VanPrismX Engine";
+    bool enableValidationLayers = true;
+};
+
+struct QueueFamilyIndices {
+    std::optional<uint32_t> graphics;
+    std::optional<uint32_t> present;
+    std::optional<uint32_t> compute;
+    std::optional<uint32_t> transfer;
+
+    [[nodiscard]] bool IsComplete() const noexcept {
+        return graphics.has_value() && present.has_value() &&
+               compute.has_value() && transfer.has_value();
+    }
+};
+
+struct GpuDeviceInfo {
+    std::string name;
+    VkPhysicalDeviceType deviceType{VK_PHYSICAL_DEVICE_TYPE_OTHER};
+    uint32_t driverVersion{0};
+    uint32_t apiVersion{0};
+    VkDeviceSize vramBytes{0};
+};
+
+class Context final {
+public:
+    // Factory Method: Returns either a fully valid Context OR a ContextError
+    [[nodiscard]] static std::expected<std::unique_ptr<Context>, ContextError>
+    Create(const ContextCreateInfo& info) noexcept;
+
+    ~Context() { Destroy(); }
+
+    // Move-only RAII semantics
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+
+    Context(Context&& other) noexcept;
+    Context& operator=(Context&& other) noexcept;
+
+    void Destroy() noexcept;
+
+    // Vulkan & VMA Handle Getters
+    [[nodiscard]] VkInstance GetInstance() const noexcept { return m_instance; }
+    [[nodiscard]] VkPhysicalDevice GetPhysicalDevice() const noexcept { return m_physicalDevice; }
+    [[nodiscard]] VkDevice GetDevice() const noexcept { return m_device; }
+    [[nodiscard]] VkSurfaceKHR GetSurface() const noexcept { return m_surface; }
+    [[nodiscard]] VmaAllocator GetAllocator() const noexcept { return m_allocator; }
+
+    // Queue Getters
+    [[nodiscard]] VkQueue GetGraphicsQueue() const noexcept { return m_graphicsQueue; }
+    [[nodiscard]] VkQueue GetPresentQueue() const noexcept { return m_presentQueue; }
+    [[nodiscard]] VkQueue GetComputeQueue() const noexcept { return m_computeQueue; }
+    [[nodiscard]] VkQueue GetTransferQueue() const noexcept { return m_transferQueue; }
+
+    [[nodiscard]] const QueueFamilyIndices& GetQueueFamilies() const noexcept { return m_queueFamilies; }
+    [[nodiscard]] const GpuDeviceInfo& GetGpuInfo() const noexcept { return m_gpuInfo; }
+
+private:
+    Context() = default; // Private constructor: Enforces Factory Pattern via Create()
+
+    std::expected<void, ContextError> InitInternal(const ContextCreateInfo& info) noexcept;
+    bool CreateInstance(const ContextCreateInfo& info) noexcept;
+    bool SetupDebugMessenger() noexcept;
+    bool CreateSurface(const core::Window& window) noexcept;
+    bool SelectPhysicalDevice() noexcept;
+    QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device) noexcept;
+    bool CreateLogicalDevice() noexcept;
+    bool InitAllocator() noexcept;
+
+    static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
+        VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+        VkDebugUtilsMessageTypeFlagsEXT type,
+        const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
+        void* userData) noexcept;
+
+    VkInstance m_instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
+    VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
+    VkDevice m_device = VK_NULL_HANDLE;
+    VmaAllocator m_allocator = VK_NULL_HANDLE;
+
+    QueueFamilyIndices m_queueFamilies;
+    GpuDeviceInfo m_gpuInfo;
+
+    VkQueue m_graphicsQueue = VK_NULL_HANDLE;
+    VkQueue m_presentQueue  = VK_NULL_HANDLE;
+    VkQueue m_computeQueue  = VK_NULL_HANDLE;
+    VkQueue m_transferQueue = VK_NULL_HANDLE;
+
+    bool m_validationEnabled = false;
+};
+
+} // End of namespace vpx::rhi

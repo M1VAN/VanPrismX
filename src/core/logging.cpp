@@ -78,14 +78,14 @@ public:
         const char* color = GetAnsiColor(event.level);
         double seconds = static_cast<double>(event.timestampNs) / 1e9;
 
-        std::cout << std::format("{}[{:08.3fs}] [{}] [{}] {} ({}:{})\033[0m\n",
+        std::cout << std::format("{}[{:08.3f}s] [{}] [{}] {} ({}:{})\033[0m\n",
                                 color,
                                 seconds,
                                 LevelToString(event.level),
                                 CategoryToString(event.category),
                                 event.message,
                                 event.shortFileName,
-                                event.line)
+                                event.line);
     }
 
     void Flush() override {
@@ -127,7 +127,7 @@ public:
 
         double seconds = static_cast<double>(event.timestampNs) / 1e9;
 
-        m_file << std::format("[{:08.3fs}] [{}] [{}] {} ({}:{})\n",
+        m_file << std::format("[{:08.3f}s] [{}] [{}] {} ({}:{})\n",
             seconds,
             LevelToString(event.level),
             CategoryToString(event.category),

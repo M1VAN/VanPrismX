@@ -1,5 +1,6 @@
 #pragma once
 
+//#include <type_traits>
 #include <cstdint>
 #include <cstddef>
 #include <algorithm>
@@ -68,11 +69,18 @@ void RegisterSink(std::unique_ptr<ILogSink> sink);
 void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t line, std::string_view formattedMsg);
 } // End of namespace vpx::core
 
+// 1. Overload for simple strings without format arguments (Fast path, no std::format_to_n)
+//inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory category,
+//                const char* file, uint32_t line,
+//                std::string_view message) {
+//    ::vpx::core::PushLogRaw(level, category, file, line, message);
+//}
+
 // Helper wrapper for macro expansion
 template <typename... Args>
 inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory category,
                 const char* file, uint32_t line,
-                std::format_string<Args...> fmt, Args&&... args) {
+                std::format_string<Args...> fmt, Args&&... args) { //or std::format_string<std::remove_cvref_t<Args>...> fmt, Args&&... args) {
     char buffer[::vpx::core::k_MaxLogMessageSize];
     auto result = std::format_to_n(buffer, sizeof(buffer) - 1, fmt, std::forward<Args>(args)...);
 

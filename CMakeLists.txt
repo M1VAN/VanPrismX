@@ -4,14 +4,21 @@ project(VanPrismX VERSION 0.1.0 LANGUAGES CXX C)
 # ============================================================
 # C++20 Standard & Compiler Settings
 # ============================================================
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Disable Exceptions & RTTI project-wide
 add_compile_options(
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-unused-parameter>
-    $<$<CXX_COMPILER_ID:MSVC>:/EHs-c- /GR- /W4 /permissive->
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+    #$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wall>
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wshadow>
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wconversion> doesn't work with ktx
+    #$<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-parameter>
 )
 
 # ============================================================
@@ -64,6 +71,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(ktx)
 
+# 4. Volk (Vulkan Meta-Loader)
+FetchContent_Declare(
+    volk
+    GIT_REPOSITORY https://github.com/zeux/volk.git
+    GIT_TAG        vulkan-sdk-1.4.350.0
+)
+FetchContent_MakeAvailable(volk)
+
 # ============================================================
 # Project Targets
 # ============================================================
@@ -84,7 +99,7 @@ add_library(vpx_rhi STATIC
     src/rhi/vulkan/context.cpp
 )
 target_include_directories(vpx_rhi PUBLIC src include)
-target_link_libraries(vpx_rhi PUBLIC vpx_core Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator)
+target_link_libraries(vpx_rhi PUBLIC vpx_core Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator volk)
 
 # 3. Main Executable Target
 add_executable(VanPrismX src/app/main.cpp)
