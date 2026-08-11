@@ -1,4 +1,5 @@
 #include "rhi/vulkan/context.h"
+#include "rhi/vulkan/swapchain.h"
 #include "core/platform/window.h"
 #include "core/logging.h"
 
@@ -62,9 +63,27 @@ int main(int argc, char** argv) {
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
     VPX_LOG_INFO(App, "Vulkan Context active on GPU: {} ({:.2f} GB VRAM)", gpuInfo.name, vramGB);
 
+    // 4. Initialize Vulkan Swapchain
+    ::vpx::rhi::SwapchainCreateInfo swapchainInfo{
+        .context = context.get(),
+        .window = &window,
+        .vsync = true
+    };
+
+    auto swapchainResult = ::vpx::rhi::Swapchain::Create(swapchainInfo);
+    if (!swapchainResult.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize Vulkan Swapchain: {}", ::vpx::rhi::SwapchainErrorToString(swapchainResult.error()));
+        context.reset();
+        window.Shutdown();
+        ::vpx::core::ShutdownLogging();
+        return EXIT_FAILURE;
+    }
+
+    std::unique_ptr<::vpx::rhi::Swapchain> swapchain = std::move(swapchainResult.value());
+
     VPX_LOG_INFO(App, "Entering main application loop...");
 
-    // 3. Main Loop
+    // 4. Main Loop
     while (!window.ShouldClose()) {
         window.PollEvents();
 
@@ -78,10 +97,11 @@ int main(int argc, char** argv) {
         ::vpx::core::FlushLogging();
     }
 
-    // 4. Clean Shutdown
+    // 5. Clean Shutdown
     VPX_LOG_INFO(App, "Exiting main application loop...");
 
     // Explicit Window and logging Shutdown
+    swapchain.reset();
     context.reset();
     window.Shutdown();
     ::vpx::core::ShutdownLogging();

@@ -12,13 +12,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Disable Exceptions & RTTI project-wide
 add_compile_options(
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
-    #$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
-    #$<$<COMPILE_LANGUAGE:CXX>:-Wall>
-    #$<$<COMPILE_LANGUAGE:CXX>:-Wextra>
-    #$<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>
-    #$<$<COMPILE_LANGUAGE:CXX>:-Wshadow>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wshadow>
     #$<$<COMPILE_LANGUAGE:CXX>:-Wconversion> doesn't work with ktx
-    #$<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-parameter>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-parameter>
 )
 
 # ============================================================
@@ -97,6 +97,7 @@ target_link_libraries(vpx_core PUBLIC glfw)
 # 2. RHI Module (Vulkan Backend) (Render Hardware Interface)
 add_library(vpx_rhi STATIC
     src/rhi/vulkan/context.cpp
+    src/rhi/vulkan/swapchain.cpp
 )
 target_include_directories(vpx_rhi PUBLIC src include)
 target_link_libraries(vpx_rhi PUBLIC vpx_core Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator volk)
