@@ -98,10 +98,17 @@ target_link_libraries(vpx_core PUBLIC glfw)
 add_library(vpx_rhi STATIC
     src/rhi/vulkan/context.cpp
     src/rhi/vulkan/swapchain.cpp
+    src/rhi/vulkan/frame_data.cpp
 )
 target_include_directories(vpx_rhi PUBLIC src include)
 target_link_libraries(vpx_rhi PUBLIC vpx_core Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator volk)
 
+add_library(vpx_renderer STATIC
+    src/renderer/renderer.cpp
+)
+target_include_directories(vpx_renderer PUBLIC src include)
+target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core)
+
 # 3. Main Executable Target
 add_executable(VanPrismX src/app/main.cpp)
-target_link_libraries(VanPrismX PRIVATE vpx_rhi vpx_core)
+target_link_libraries(VanPrismX PRIVATE vpx_rhi vpx_core vpx_renderer)

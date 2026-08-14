@@ -1,5 +1,4 @@
-#include "rhi/vulkan/context.h"
-#include "rhi/vulkan/swapchain.h"
+#include "renderer/renderer.h"
 #include "core/platform/window.h"
 #include "core/logging.h"
 
@@ -40,50 +39,33 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 3. Initialize Vulkan 1.3 Context
-    ::vpx::rhi::ContextCreateInfo contextInfo{
+    // 3. Initialize Renderer (Context, Swapchain & FrameManager)
+    ::vpx::renderer::RendererCreateInfo rendererInfo{
         .window = &window,
         .appName = "VanPrismX Engine",
+        .vsync = true,
         .enableValidationLayers = true
     };
 
-    auto contextResult = ::vpx::rhi::Context::Create(contextInfo);
-    if (!contextResult.has_value()) {
-        VPX_LOG_FATAL(App, "Failed to initialize Vulkan 1.3 Context: {}", ::vpx::rhi::ContextErrorToString(contextResult.error()));
+    auto rendererResult = ::vpx::renderer::Renderer::Create(rendererInfo);
+    if (!rendererResult.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize Renderer: {}", ::vpx::renderer::RendererErrorToString(rendererResult.error()));
         window.Shutdown();
         ::vpx::core::ShutdownLogging();
         return EXIT_FAILURE;
     }
 
-    // Move unique_ptr to context handle
-    std::unique_ptr<::vpx::rhi::Context> context = std::move(contextResult.value());
+    auto renderer = std::move(rendererResult.value());
+
 
     // Print GPU Diagnostics
-    const auto& gpuInfo = context->GetGpuInfo();
+    const auto& gpuInfo = renderer->GetContext()->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
     VPX_LOG_INFO(App, "Vulkan Context active on GPU: {} ({:.2f} GB VRAM)", gpuInfo.name, vramGB);
 
-    // 4. Initialize Vulkan Swapchain
-    ::vpx::rhi::SwapchainCreateInfo swapchainInfo{
-        .context = context.get(),
-        .window = &window,
-        .vsync = true
-    };
-
-    auto swapchainResult = ::vpx::rhi::Swapchain::Create(swapchainInfo);
-    if (!swapchainResult.has_value()) {
-        VPX_LOG_FATAL(App, "Failed to initialize Vulkan Swapchain: {}", ::vpx::rhi::SwapchainErrorToString(swapchainResult.error()));
-        context.reset();
-        window.Shutdown();
-        ::vpx::core::ShutdownLogging();
-        return EXIT_FAILURE;
-    }
-
-    std::unique_ptr<::vpx::rhi::Swapchain> swapchain = std::move(swapchainResult.value());
-
     VPX_LOG_INFO(App, "Entering main application loop...");
 
-    // 4. Main Loop
+    // 4. Main Rendering Loop
     while (!window.ShouldClose()) {
         window.PollEvents();
 
@@ -91,6 +73,12 @@ int main(int argc, char** argv) {
         if (window.IsMinimized()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
+        }
+
+        // Draw Frame
+        auto drawResult = renderer->DrawFrame();
+        if (!drawResult.has_value()) {
+            VPX_LOG_ERROR(App, "DrawFrame failed: {}", ::vpx::renderer::RendererErrorToString(drawResult.error()));
         }
 
         // Per frame log flush
@@ -101,8 +89,7 @@ int main(int argc, char** argv) {
     VPX_LOG_INFO(App, "Exiting main application loop...");
 
     // Explicit Window and logging Shutdown
-    swapchain.reset();
-    context.reset();
+    renderer->Shutdown();
     window.Shutdown();
     ::vpx::core::ShutdownLogging();
 

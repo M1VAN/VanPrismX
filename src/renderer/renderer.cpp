@@ -1,0 +1,262 @@
+#include "renderer.h"
+
+#include "core/logging.h"
+
+namespace vpx::renderer {
+
+std::string_view RendererErrorToString(RendererError error) noexcept {
+    switch (error) {
+        case RendererError::InvalidWindow: return "Invalid Window Pointer Provided";
+        case RendererError::ContextCreationFailed: return "Vulkan Context Creation Failed";
+        case RendererError::SwapchainCreationFailed: return "Vulkan Swapchain Creation Failed";
+        case RendererError::FrameManagerCreationFailed: return "FrameManager Creation Failed";
+        case RendererError::FrameBeginFailed: return "Frame Begin Failed";
+        case RendererError::SubmitFailed: return "Queue Submit Failed";
+    }
+    return "Unknown Renderer Error";
+}
+
+Renderer::Renderer(PrivateToken) noexcept {}
+
+Renderer::Renderer(Renderer&& other) noexcept
+    : m_window(other.m_window)
+    , m_context(std::move(other.m_context))
+    , m_swapchain(std::move(other.m_swapchain))
+    , m_frameManager(std::move(other.m_frameManager))
+    , m_clearColor(other.m_clearColor)
+    , m_resized(other.m_resized) {
+
+    other.m_window = nullptr;
+    other.m_resized = false;
+}
+
+Renderer& Renderer::operator=(Renderer&& other) noexcept {
+    if (this != &other) {
+        Shutdown();
+
+        m_window = other.m_window;
+        m_context = std::move(other.m_context);
+        m_swapchain = std::move(other.m_swapchain);
+        m_frameManager = std::move(other.m_frameManager);
+        m_clearColor = other.m_clearColor;
+        m_resized = other.m_resized;
+
+        other.m_window = nullptr;
+        other.m_resized = false;
+    }
+    return *this;
+}
+
+std::expected<std::unique_ptr<Renderer>, RendererError>
+Renderer::Create(const RendererCreateInfo& info) noexcept {
+    if (!info.window) {
+        VPX_LOG_ERROR(Render, "Renderer::Create failed: Null window provided");
+        return std::unexpected(RendererError::InvalidWindow);
+    }
+
+    auto renderer = std::make_unique<Renderer>(PrivateToken{});
+    auto result = renderer->InitInternal(info);
+    if (!result.has_value()) {
+        return std::unexpected(result.error());
+    }
+
+    return renderer;
+}
+
+std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateInfo& info) noexcept {
+    m_window = info.window;
+
+    // 1. Initialize Vulkan 1.3 Context
+    rhi::ContextCreateInfo contextInfo{
+        .window = m_window,
+        .appName = info.appName,
+        .enableValidationLayers = info.enableValidationLayers
+    };
+
+    auto contextResult = rhi::Context::Create(contextInfo);
+    if (!contextResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create Vulkan Context: {}", rhi::ContextErrorToString(contextResult.error()));
+        return std::unexpected(RendererError::ContextCreationFailed);
+    }
+    m_context = std::move(contextResult.value());
+
+    // 2. Initialize Swapchain
+    rhi::SwapchainCreateInfo swapchainInfo{
+        .context = m_context.get(),
+        .window = m_window,
+        .vsync = info.vsync
+    };
+
+    auto swapchainResult = rhi::Swapchain::Create(swapchainInfo);
+    if (!swapchainResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create Swapchain: {}", rhi::SwapchainErrorToString(swapchainResult.error()));
+        return std::unexpected(RendererError::SwapchainCreationFailed);
+    }
+    m_swapchain = std::move(swapchainResult.value());
+
+    // 3. Initialize FrameManager
+    auto frameManagerResult = rhi::FrameManager::Create(m_context.get());
+    if (!frameManagerResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create FrameManager: {}", rhi::FrameErrorToString(frameManagerResult.error()));
+        return std::unexpected(RendererError::FrameManagerCreationFailed);
+    }
+    m_frameManager = std::move(frameManagerResult.value());
+
+    VPX_LOG_INFO(Render, "Renderer initialized successfully");
+    return {};
+}
+
+std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
+    // Zero-Size Minimization Check
+    if (m_window->IsMinimized() || m_window->GetFramebufferWidth() == 0 || m_window->GetFramebufferHeight() == 0) {
+        return false; // Frame skipped cleanly while minimized
+    }
+
+    // Handle Pending Resize
+    if (m_resized) {
+        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+        m_resized = false;
+    }
+
+    // 1. Begin Frame (CPU Timeline Semaphore Wait & Command Pool Reset)
+    auto beginResult = m_frameManager->BeginFrame();
+    if (!beginResult.has_value()) {
+        VPX_LOG_ERROR(Render, "BeginFrame failed: {}", rhi::FrameErrorToString(beginResult.error()));
+        return std::unexpected(RendererError::FrameBeginFailed);
+    }
+
+    auto& currentFrame = m_frameManager->GetCurrentFrame();
+    VkCommandBuffer cmd = currentFrame.mainCommandBuffer;
+
+    // 2. Acquire Next Swapchain Image
+    uint32_t imageIndex = 0;
+    VkResult acquireRes = m_swapchain->AcquireNextImage(currentFrame.imageAvailableSemaphore, &imageIndex);
+
+    if (acquireRes == VK_ERROR_OUT_OF_DATE_KHR) {
+        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+        return false; // Frame skipped during swapchain recreation
+    } else if (acquireRes != VK_SUCCESS && acquireRes != VK_SUBOPTIMAL_KHR) {
+        VPX_LOG_ERROR(Render, "Failed to acquire swapchain image");
+        return std::unexpected(RendererError::SwapchainCreationFailed);
+    }
+
+    const auto& swapchainImages = m_swapchain->GetImages();
+    VkImage colorImage = swapchainImages[imageIndex].image;
+    VkImageView colorView = swapchainImages[imageIndex].view;
+    VkExtent2D extent = m_swapchain->GetExtent();
+
+    // 3. Pre-Render Barrier (Synchronizations2): UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
+    VkImageMemoryBarrier2 preRenderBarrirer{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+        .srcAccessMask = 0,
+        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .image = colorImage,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1
+        }
+    };
+
+    VkDependencyInfo preDependencyInfo{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &preRenderBarrirer
+    };
+
+    vkCmdPipelineBarrier2(cmd, &preDependencyInfo);
+
+    // 4. Begin Dynamic Rendering (Vulkan 1.3)
+    VkRenderingAttachmentInfo colorAttachment{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = colorView,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue = m_clearColor
+    };
+
+    VkRenderingInfo renderingInfo{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = { .offset = {0, 0}, .extent = extent },
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &colorAttachment
+    };
+
+    vkCmdBeginRendering(cmd, &renderingInfo);
+
+    // (Future: Shader Pipeline Binding & Triangle Draw Commands here)
+
+    vkCmdEndRendering(cmd);
+
+    // 5. Post-Render Barrier (Synchronization2): COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR
+    VkImageMemoryBarrier2 postRenderBarrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+        .dstAccessMask = 0,
+        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        .image = colorImage,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1
+        }
+    };
+
+    VkDependencyInfo postDependencyInfo{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &postRenderBarrier
+    };
+
+    vkCmdPipelineBarrier2(cmd, &postDependencyInfo);
+
+    // 6. Submit Frame to Graphics Queue (passing per-image presentation semaphore)
+    VkSemaphore renderFinishedSemaphore = m_swapchain->GetRenderFinishedSemaphore(imageIndex);
+    VkResult submitRes = m_frameManager->SubmitFrame(m_context->GetGraphicsQueue(), renderFinishedSemaphore);
+    if (submitRes != VK_SUCCESS) {
+        VPX_LOG_ERROR(Render, "Failed to submit frame to graphics queue");
+        return std::unexpected(RendererError::SubmitFailed);
+    }
+
+    // 7. Present Frame to Swapchain Surface
+    VkResult presentRes = m_swapchain->QueuePresent(m_context->GetPresentQueue(), imageIndex);
+
+    if (presentRes == VK_ERROR_OUT_OF_DATE_KHR || presentRes == VK_SUBOPTIMAL_KHR) {
+        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+    }
+
+    return true; // Frame successfully rendered
+}
+
+void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
+    (void)width; (void)height;
+    m_resized = true;
+}
+
+void Renderer::Shutdown() noexcept {
+    if (m_context) {
+        vkDeviceWaitIdle(m_context->GetDevice());
+    }
+
+    m_frameManager.reset();
+    m_swapchain.reset();
+    m_context.reset();
+    m_window = nullptr;
+
+    VPX_LOG_INFO(Render, "Renderer shut down successfully");
+}
+
+} // End of namespace vpx::renderer

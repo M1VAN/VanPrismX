@@ -1,6 +1,5 @@
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/vk_check.h"
-#include "core/assert.h"
 
 namespace vpx::rhi {
 
@@ -241,9 +240,15 @@ bool Swapchain::CreateImageViews() noexcept {
 
     m_images.resize(imageCount);
 
+    // Declare semaphore create info struct
+    VkSemaphoreCreateInfo semaphoreInfo{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    };
+
     for (size_t i = 0; i < imageCount; ++i) {
         m_images[i].image = rawImages[i];
 
+        // Create View
         VkImageViewCreateInfo createInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = rawImages[i],
@@ -269,6 +274,11 @@ bool Swapchain::CreateImageViews() noexcept {
         if (res != VK_SUCCESS) {
             return false;
         }
+
+        // Create Per-Image Presentation Semaphore
+        res = vkCreateSemaphore(device, &semaphoreInfo, nullptr, &m_images[i].renderFinishedSemaphore);
+        VPX_VK_CHECK(res, "vkCreateSemaphore (RenderFinished)");
+        if (res != VK_SUCCESS) return false;
     }
 
     return true;
@@ -331,13 +341,16 @@ bool Swapchain::CreateDepthBuffer() noexcept {
 
 void Swapchain::CleanupViewsAndDepth() noexcept {
     if (!m_context) return;
-
     VkDevice device = m_context->GetDevice();
 
     for (auto& img : m_images) {
         if (img.view != VK_NULL_HANDLE) {
             vkDestroyImageView(device, img.view, nullptr);
             img.view = VK_NULL_HANDLE;
+        }
+        if (img.renderFinishedSemaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, img.renderFinishedSemaphore, nullptr);
+            img.renderFinishedSemaphore = VK_NULL_HANDLE;
         }
     }
     m_images.clear();
@@ -365,11 +378,13 @@ VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint3
     );
 }
 
-VkResult Swapchain::QueuePresent(VkQueue presentQueue, uint32_t imageIndex, VkSemaphore renderCompleteSemaphore) noexcept {
+VkResult Swapchain::QueuePresent(VkQueue presentQueue, uint32_t imageIndex) noexcept {
+    VkSemaphore renderCompleteSemaphore = m_images[imageIndex].renderFinishedSemaphore;
+
     VkPresentInfoKHR presentInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .waitSemaphoreCount = (renderCompleteSemaphore != VK_NULL_HANDLE) ? 1u : 0u,
-        .pWaitSemaphores = (renderCompleteSemaphore != VK_NULL_HANDLE) ? &renderCompleteSemaphore : nullptr,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &renderCompleteSemaphore,
         .swapchainCount = 1,
         .pSwapchains = &m_swapchain,
         .pImageIndices = &imageIndex

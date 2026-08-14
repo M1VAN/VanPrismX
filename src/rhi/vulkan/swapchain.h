@@ -35,9 +35,10 @@ struct SwapchainCreateInfo {
     bool vsync = true;
 };
 
-struct SwapchainImage {
+struct SwapchainImage { // Give each swapchain image its own dedicated renderFinishedSemaphore (to not conflict with other frames in flight)
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
+    VkSemaphore renderFinishedSemaphore = VK_NULL_HANDLE; // Per-swapchain image presentation semaphore
 };
 
 struct DepthBuffer {
@@ -72,7 +73,11 @@ public:
     // Swapchain Operations
     [[nodiscard]] std::expected<void, SwapchainError> Recreate(uint32_t width, uint32_t height) noexcept;
     [[nodiscard]] VkResult AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* outImageIndex) noexcept;
-    [[nodiscard]] VkResult QueuePresent(VkQueue presentQueue, uint32_t imageIndex, VkSemaphore renderCompleteSemaphore) noexcept;
+    // QueuePresent now automatically uses m_images[imageIndex].renderFinishedSemaphore
+    [[nodiscard]] VkResult QueuePresent(VkQueue presentQueue, uint32_t imageIndex) noexcept;
+
+    // Getter for SubmitFrame
+    [[nodiscard]] VkSemaphore GetRenderFinishedSemaphore(uint32_t imageIndex) const noexcept { return m_images[imageIndex].renderFinishedSemaphore; }
 
     // Getters
     [[nodiscard]] VkSwapchainKHR GetHandle() const noexcept { return m_swapchain; }
