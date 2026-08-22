@@ -23,6 +23,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_context(std::move(other.m_context))
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
+    , m_meshPipeline(std::move(other.m_meshPipeline))
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized) {
 
@@ -38,6 +39,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_context = std::move(other.m_context);
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
+        m_meshPipeline = std::move(other.m_meshPipeline);
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
 
@@ -101,6 +103,23 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         return std::unexpected(RendererError::FrameManagerCreationFailed);
     }
     m_frameManager = std::move(frameManagerResult.value());
+
+    // 4. Initialize Mesh Shader Graphics Pipeline
+    rhi::PipelineCreateInfo pipelineInfo{
+        .context = m_context.get(),
+        .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "triangle.mesh.spv",
+        .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "triangle.frag.spv",
+        .colorFormat = m_swapchain->GetImageFormat(),
+        .depthFormat = m_swapchain->GetDepthFormat(),
+        .cullMode = VK_CULL_MODE_NONE
+    };
+
+    auto pipelineResult = rhi::Pipeline::Create(pipelineInfo);
+    if (!pipelineResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create Mesh Shader Pipeline: {}", rhi::PipelineErrorToString(pipelineResult.error()));
+        return std::unexpected(RendererError::PipelineCreationFailed);
+    }
+    m_meshPipeline = std::move(pipelineResult.value());
 
     VPX_LOG_INFO(Render, "Renderer initialized successfully");
     return {};
@@ -192,7 +211,27 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
 
     vkCmdBeginRendering(cmd, &renderingInfo);
 
-    // (Future: Shader Pipeline Binding & Triangle Draw Commands here)
+    // 1. Bind Mesh Shader Graphics Pipeline
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipeline->GetHandle());
+
+    // 2. Set Dynamic Viewport & Scissor
+    VkViewport viewport{
+        .x = 0.0f,
+        .y = 0.0f,
+        .width = static_cast<float>(extent.width),
+        .height = static_cast<float>(extent.height),
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f
+    };
+    VkRect2D scissor{
+        .offset = {0, 0},
+        .extent = extent
+    };
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+    // 3. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
+    vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
 
     vkCmdEndRendering(cmd);
 
@@ -251,6 +290,7 @@ void Renderer::Shutdown() noexcept {
         vkDeviceWaitIdle(m_context->GetDevice());
     }
 
+    m_meshPipeline.reset();
     m_frameManager.reset();
     m_swapchain.reset();
     m_context.reset();

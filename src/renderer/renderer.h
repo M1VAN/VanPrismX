@@ -4,6 +4,7 @@
 #include "core/platform/window.h"
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/frame_data.h"
+#include "rhi/pipeline/pipeline.h"
 
 #include <volk.h>
 
@@ -18,6 +19,7 @@ enum class RendererError : uint8_t {
     ContextCreationFailed,
     SwapchainCreationFailed,
     FrameManagerCreationFailed,
+    PipelineCreationFailed,
     FrameBeginFailed,
     SubmitFailed
 };
@@ -83,6 +85,7 @@ private:
     std::unique_ptr<rhi::Context> m_context;
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
+    std::unique_ptr<rhi::Pipeline> m_meshPipeline;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;

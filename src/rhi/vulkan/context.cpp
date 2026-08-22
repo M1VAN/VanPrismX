@@ -382,9 +382,18 @@ bool Context::CreateLogicalDevice() noexcept {
         });
     }
 
+    // Mesh Shader Features (VK_EXT_mesh_shader)
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeature{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
+        .pNext = nullptr,
+        .taskShader = VK_TRUE,
+        .meshShader = VK_TRUE
+    };
+
     // Vulkan 1.3 & 1.2 Feature Chains
     VkPhysicalDeviceVulkan13Features features13{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .pNext = &meshShaderFeature,
         .inlineUniformBlock = VK_TRUE,
         .synchronization2 = VK_TRUE,
         .dynamicRendering = VK_TRUE
@@ -399,7 +408,8 @@ bool Context::CreateLogicalDevice() noexcept {
     };
 
     const std::vector<const char*> deviceExtensions = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        VK_EXT_MESH_SHADER_EXTENSION_NAME
     };
 
     VkDeviceCreateInfo deviceCreateInfo{
