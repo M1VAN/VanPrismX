@@ -88,6 +88,22 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(meshoptimizer)
 
 # ============================================================
+# 6. Tracy Profiler
+# ============================================================
+option(VPX_ENABLE_PROFILING "Enable Tracy Profiler" ON)
+
+if(VPX_ENABLE_PROFILING)
+    FetchContent_Declare(
+        tracy
+        GIT_REPOSITORY https://github.com/wolfpld/tracy.git
+        GIT_TAG        v0.14.0
+    )
+    set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
+    set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(tracy)
+endif()
+
+# ============================================================
 # Slang Shader Compiler Target
 # ============================================================
 find_program(SLANG_COMPILER slangc REQUIRED)
@@ -140,6 +156,11 @@ target_include_directories(vpx_core PUBLIC
     include
 )
 target_link_libraries(vpx_core PUBLIC glfw)
+
+if(VPX_ENABLE_PROFILING)
+    target_link_libraries(vpx_core PUBLIC Tracy::TracyClient)
+    target_compile_definitions(vpx_core PUBLIC TRACY_ENABLE)
+endif()
 
 # 2. RHI Module (Vulkan Backend) (Render Hardware Interface)
 add_library(vpx_rhi STATIC

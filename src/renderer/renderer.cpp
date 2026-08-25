@@ -1,4 +1,6 @@
 #include "renderer.h"
+#include "core/profiler.h"
+#include "rhi/vulkan/tracy_gpu.h"
 
 #include "core/logging.h"
 
@@ -24,10 +26,12 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
     , m_meshPipeline(std::move(other.m_meshPipeline))
+    , m_tracyGpuCtx(other.m_tracyGpuCtx)
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized) {
 
     other.m_window = nullptr;
+    other.m_tracyGpuCtx = nullptr;
     other.m_resized = false;
 }
 
@@ -40,10 +44,12 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
         m_meshPipeline = std::move(other.m_meshPipeline);
+        m_tracyGpuCtx = other.m_tracyGpuCtx;
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
 
         other.m_window = nullptr;
+        other.m_tracyGpuCtx = nullptr;
         other.m_resized = false;
     }
     return *this;
@@ -121,11 +127,21 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_meshPipeline = std::move(pipelineResult.value());
 
+    VkCommandBuffer initCmd = m_frameManager->GetCurrentFrame().mainCommandBuffer;
+    m_tracyGpuCtx = rhi::CreateGpuProfilerContext(
+        m_context->GetPhysicalDevice(),
+        m_context->GetDevice(),
+        m_context->GetGraphicsQueue(),
+        initCmd
+    );
+
     VPX_LOG_INFO(Render, "Renderer initialized successfully");
     return {};
 }
 
 std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
+    VPX_PROFILE_ZONE_COLOR("Renderer::DrawFrame", ::vpx::profile_color::Renderer);
+
     // Zero-Size Minimization Check
     if (m_window->IsMinimized() || m_window->GetFramebufferWidth() == 0 || m_window->GetFramebufferHeight() == 0) {
         return false; // Frame skipped cleanly while minimized
@@ -210,30 +226,34 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     };
 
     vkCmdBeginRendering(cmd, &renderingInfo);
+    {
+        VPX_GPU_PROFILE_ZONE(m_tracyGpuCtx, cmd, "Meshlet Triangle Rasterization")
+        // 1. Bind Mesh Shader Graphics Pipeline
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipeline->GetHandle());
 
-    // 1. Bind Mesh Shader Graphics Pipeline
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipeline->GetHandle());
+        // 2. Set Dynamic Viewport & Scissor
+        VkViewport viewport{
+            .x = 0.0f,
+            .y = 0.0f,
+            .width = static_cast<float>(extent.width),
+            .height = static_cast<float>(extent.height),
+            .minDepth = 0.0f,
+            .maxDepth = 1.0f
+        };
+        VkRect2D scissor{
+            .offset = {0, 0},
+            .extent = extent
+        };
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    // 2. Set Dynamic Viewport & Scissor
-    VkViewport viewport{
-        .x = 0.0f,
-        .y = 0.0f,
-        .width = static_cast<float>(extent.width),
-        .height = static_cast<float>(extent.height),
-        .minDepth = 0.0f,
-        .maxDepth = 1.0f
-    };
-    VkRect2D scissor{
-        .offset = {0, 0},
-        .extent = extent
-    };
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    // 3. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
-    vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
-
+        // 3. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
+        vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
+    }
     vkCmdEndRendering(cmd);
+
+    // Collect GPU queries for Tracy
+    VPX_GPU_PROFILE_COLLECT(m_tracyGpuCtx, cmd)
 
     // 5. Post-Render Barrier (Synchronization2): COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR
     VkImageMemoryBarrier2 postRenderBarrier{
@@ -277,6 +297,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
     }
 
+    VPX_PROFILE_FRAME_END();
     return true; // Frame successfully rendered
 }
 
@@ -287,7 +308,13 @@ void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
 
 void Renderer::Shutdown() noexcept {
     if (m_context) {
+        // 1. Wait for GPU to finish all in-flight work first
         vkDeviceWaitIdle(m_context->GetDevice());
+    }
+
+    if (m_tracyGpuCtx) {
+        rhi::DestroyGpuProfilerContext(m_tracyGpuCtx);
+        m_tracyGpuCtx = nullptr;
     }
 
     m_meshPipeline.reset();

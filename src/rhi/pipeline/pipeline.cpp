@@ -1,3 +1,4 @@
+#include "core/profiler.h"
 #include "rhi/pipeline/pipeline.h"
 #include "rhi/vulkan/vk_check.h"
 
@@ -75,6 +76,7 @@ std::expected<VkShaderModule, PipelineError> Pipeline::CreateShaderModule(VkDevi
 
 std::expected<std::unique_ptr<Pipeline>, PipelineError>
 Pipeline::Create(const PipelineCreateInfo& info) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Pipeline::Create", ::vpx::profile_color::Pipeline); // Profile compilation time
     if (!info.context) {
         VPX_LOG_ERROR(RHI, "Pipeline::Create failed: Null context provided");
         return std::unexpected(PipelineError::InvalidContext);

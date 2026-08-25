@@ -1,3 +1,4 @@
+#include "core/profiler.h"
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/vk_check.h"
 
@@ -368,6 +369,8 @@ void Swapchain::CleanupViewsAndDepth() noexcept {
 }
 
 VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* outImageIndex) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Swapchain::AcquireNextImage", ::vpx::profile_color::Present); // Profile acquisition
+
     return vkAcquireNextImageKHR(
         m_context->GetDevice(),
         m_swapchain,
@@ -379,6 +382,8 @@ VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint3
 }
 
 VkResult Swapchain::QueuePresent(VkQueue presentQueue, uint32_t imageIndex) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Swapchain::QueuePresent", ::vpx::profile_color::Present); // Profile present latency
+
     VkSemaphore renderCompleteSemaphore = m_images[imageIndex].renderFinishedSemaphore;
 
     VkPresentInfoKHR presentInfo{

@@ -1,3 +1,4 @@
+#include "core/profiler.h"
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/vulkan/vk_check.h"
 
@@ -126,6 +127,8 @@ std::expected<void, FrameError> FrameManager::InitInternal(const Context* contex
 }
 
 std::expected<void, FrameError> FrameManager::BeginFrame() noexcept {
+    VPX_PROFILE_ZONE_COLOR("FrameManager::BeginFrame (Timeline Wait)", ::vpx::profile_color::Sync); // Profile timeline wait
+
     FrameData& currentFrame = GetCurrentFrame();
 
     // 1. CPU Wait for Previous Frame GPU Execution using Timeline Semaphore
@@ -163,6 +166,8 @@ std::expected<void, FrameError> FrameManager::BeginFrame() noexcept {
 }
 
 VkResult FrameManager::SubmitFrame(VkQueue graphicsQueue, VkSemaphore renderFinishedSemaphore) noexcept {
+    VPX_PROFILE_ZONE_COLOR("FrameManager::SubmitFrame", ::vpx::profile_color::Present); // Profile queue submit
+
     FrameData& currentFrame = GetCurrentFrame();
 
     VkResult endRes = vkEndCommandBuffer(currentFrame.mainCommandBuffer);

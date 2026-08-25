@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rhi/vulkan/tracy_gpu.h"
 #include "rhi/vulkan/context.h"
 #include "core/platform/window.h"
 #include "rhi/vulkan/swapchain.h"
@@ -77,6 +78,7 @@ public:
     [[nodiscard]] rhi::FrameManager* GetFrameManager() noexcept { return m_frameManager.get(); }
     [[nodiscard]] const rhi::FrameManager* GetFrameManager() const noexcept { return m_frameManager.get(); }
 
+    [[nodiscard]] TracyVkCtx GetGpuProfilerContext() const noexcept { return m_tracyGpuCtx; }
 private:
     std::expected<void, RendererError> InitInternal(const RendererCreateInfo& info) noexcept;
 
@@ -86,6 +88,7 @@ private:
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
     std::unique_ptr<rhi::Pipeline> m_meshPipeline;
+    TracyVkCtx m_tracyGpuCtx = nullptr;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;
