@@ -1,0 +1,74 @@
+#pragma once
+
+#include "rhi/vulkan/context.h"
+#include "core/platform/window.h"
+#include "rhi/vulkan/swapchain.h"
+
+#include <volk.h>
+
+#include <expected>
+#include <memory>
+#include <string_view>
+
+namespace vpx::ui {
+
+enum class UiError : uint8_t {
+    InvalidContextOrWindow,
+    DescriptorPoolCreationFailed,
+    BackendInitFailed
+};
+
+[[nodiscard]] std::string_view UiErrorToString(UiError error) noexcept;
+
+struct UiCreateInfo {
+    const core::Window* window = nullptr;
+    const rhi::Context* context = nullptr;
+    const rhi::Swapchain* swapchain = nullptr;
+    bool enableDarkTheme = true;
+    bool enableDocking = true;
+    bool enableViewports = false;
+};
+
+class ImGuiLayer final {
+private:
+    struct PrivateToken { explicit PrivateToken() = default; };
+
+public:
+    explicit ImGuiLayer(PrivateToken) noexcept;
+    ~ImGuiLayer() { Shutdown(); }
+
+    // Move-only RAII semantics
+    ImGuiLayer(const ImGuiLayer&) = delete;
+    ImGuiLayer& operator=(const ImGuiLayer&) = delete;
+
+    ImGuiLayer(ImGuiLayer&& other) noexcept;
+    ImGuiLayer& operator=(ImGuiLayer&& other) noexcept;
+
+    // Factory Method
+    [[nodiscard]] static std::expected<std::unique_ptr<ImGuiLayer>, UiError>
+    Create(const UiCreateInfo& info) noexcept;
+
+    void Shutdown() noexcept;
+
+    // Per-Frame Execution
+    void BeginFrame() noexcept;
+    void EndFrame() noexcept;
+    void Render(VkCommandBuffer cmd) noexcept;
+
+    // 2. Multi-Viewport OS Window Update (Called after swapchain presentation)
+    void UpdatePlatformWindows() noexcept;
+
+    // Diagnostics / Metrics Overlay
+    void DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName) noexcept;
+
+private:
+    std::expected<void, UiError> InitInternal(const UiCreateInfo& info) noexcept;
+    bool CreateDescriptorPool() noexcept;
+    void ApplyModernDarkTheme() noexcept;
+
+    const rhi::Context* m_context = nullptr;
+    VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
+    bool m_viewportsEnabled = false;
+};
+
+} // End of namespace vpx::ui

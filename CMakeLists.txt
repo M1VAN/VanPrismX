@@ -87,9 +87,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(meshoptimizer)
 
-# ============================================================
 # 6. Tracy Profiler
-# ============================================================
 option(VPX_ENABLE_PROFILING "Enable Tracy Profiler" ON)
 
 if(VPX_ENABLE_PROFILING)
@@ -102,6 +100,14 @@ if(VPX_ENABLE_PROFILING)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(tracy)
 endif()
+
+# 7. Dear ImGui (Docking Branch)
+FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.92.9b-docking
+)
+FetchContent_MakeAvailable(imgui)
 
 # ============================================================
 # Slang Shader Compiler Target
@@ -178,11 +184,38 @@ target_link_libraries(vpx_rhi PUBLIC
     meshoptimizer
 )
 
+# UI Module Target
+add_library(vpx_ui STATIC
+    src/ui/imgui_layer.cpp
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/imgui_demo.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+)
+target_include_directories(vpx_ui PUBLIC
+    src
+    include
+    ${imgui_SOURCE_DIR}
+    ${imgui_SOURCE_DIR}/backends
+)
+target_link_libraries(vpx_ui PUBLIC vpx_rhi vpx_core glfw Vulkan::Vulkan volk)
+
+target_compile_definitions(vpx_ui PUBLIC
+    VK_VERSION_1_3
+    IMGUI_IMPL_VULKAN_HAS_DYNAMIC_RENDERING
+    IMGUI_IMPL_VULKAN_NO_PROTOTYPES
+    VPX_IMGUI_DIR="${imgui_SOURCE_DIR}"
+)
+
+# Renderer Module
 add_library(vpx_renderer STATIC
     src/renderer/renderer.cpp
 )
 target_include_directories(vpx_renderer PUBLIC src include)
-target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core)
+target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui)
 
 # Ensure shaders compile before renderer builds & expose shader path
 add_dependencies(vpx_renderer vpx_shaders)
@@ -190,7 +223,6 @@ target_compile_definitions(vpx_renderer PUBLIC
     VPX_SHADER_DIR="${SHADER_BIN_DIR}"
 )
 
-
 # 3. Main Executable Target
 add_executable(VanPrismX src/app/main.cpp)
-target_link_libraries(VanPrismX PRIVATE vpx_rhi vpx_core vpx_renderer)
+target_link_libraries(VanPrismX PRIVATE vpx_renderer vpx_ui vpx_rhi vpx_core)

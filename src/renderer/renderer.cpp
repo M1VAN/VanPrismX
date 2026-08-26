@@ -12,6 +12,8 @@ std::string_view RendererErrorToString(RendererError error) noexcept {
         case RendererError::ContextCreationFailed: return "Vulkan Context Creation Failed";
         case RendererError::SwapchainCreationFailed: return "Vulkan Swapchain Creation Failed";
         case RendererError::FrameManagerCreationFailed: return "FrameManager Creation Failed";
+        case RendererError::PipelineCreationFailed: return "Pipeline Creation Failed";
+        case RendererError::UiCreationFailed: return "ImGuiLayer Creation Failed";
         case RendererError::FrameBeginFailed: return "Frame Begin Failed";
         case RendererError::SubmitFailed: return "Queue Submit Failed";
     }
@@ -26,6 +28,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
     , m_meshPipeline(std::move(other.m_meshPipeline))
+    , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized) {
@@ -44,6 +47,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
         m_meshPipeline = std::move(other.m_meshPipeline);
+        m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
@@ -127,6 +131,23 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_meshPipeline = std::move(pipelineResult.value());
 
+    // 5. Initialize Dear ImGui UI Layer
+    ui::UiCreateInfo uiInfo{
+        .window = m_window,
+        .context = m_context.get(),
+        .swapchain = m_swapchain.get(),
+        .enableDarkTheme = true,
+        .enableDocking = true,
+        .enableViewports = false
+    };
+
+    auto uiResult = ui::ImGuiLayer::Create(uiInfo);
+    if (!uiResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create ImGuiLayer: {}", ui::UiErrorToString(uiResult.error()));
+        return std::unexpected(RendererError::UiCreationFailed);
+    }
+    m_imguiLayer = std::move(uiResult.value());
+
     VkCommandBuffer initCmd = m_frameManager->GetCurrentFrame().mainCommandBuffer;
     m_tracyGpuCtx = rhi::CreateGpuProfilerContext(
         m_context->GetPhysicalDevice(),
@@ -179,6 +200,20 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     VkImage colorImage = swapchainImages[imageIndex].image;
     VkImageView colorView = swapchainImages[imageIndex].view;
     VkExtent2D extent = m_swapchain->GetExtent();
+
+    auto currentTime = std::chrono::high_resolution_clock::now();
+    if (m_lastFrameTime.time_since_epoch().count() > 0) {
+        m_frameTimeMs = std::chrono::duration<float, std::milli>(currentTime - m_lastFrameTime).count();
+        m_fps = 1000.0f / (m_frameTimeMs > 0.0f ? m_frameTimeMs : 1.0f);
+    }
+    m_lastFrameTime = currentTime;
+
+    // Begin UI Frame & Draw Diagnostics
+    m_imguiLayer->BeginFrame();
+    const auto& gpuInfo = m_context->GetGpuInfo();
+    double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
+    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name);
+    m_imguiLayer->EndFrame();
 
     // 3. Pre-Render Barrier (Synchronizations2): UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
     VkImageMemoryBarrier2 preRenderBarrirer{
@@ -249,6 +284,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
 
         // 3. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
         vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
+
+        m_imguiLayer->Render(cmd);
     }
     vkCmdEndRendering(cmd);
 
@@ -317,6 +354,7 @@ void Renderer::Shutdown() noexcept {
         m_tracyGpuCtx = nullptr;
     }
 
+    m_imguiLayer.reset();
     m_meshPipeline.reset();
     m_frameManager.reset();
     m_swapchain.reset();

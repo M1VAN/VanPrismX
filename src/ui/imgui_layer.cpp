@@ -1,0 +1,279 @@
+#include "ui/imgui_layer.h"
+#include "core/logging.h"
+#include "rhi/vulkan/vk_check.h"
+
+#include <volk.h>
+
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+
+
+#include <imgui.h>
+#include <backends/imgui_impl_glfw.h>
+#include <backends/imgui_impl_vulkan.h>
+#include <filesystem>
+
+namespace vpx::ui {
+
+std::string_view UiErrorToString(UiError error) noexcept {
+    switch (error) {
+        case UiError::InvalidContextOrWindow: return "Invalid Context or Window Provided";
+        case UiError::DescriptorPoolCreationFailed: return "VKDescriptorPool Creation Failed for ImGui";
+        case UiError::BackendInitFailed: return "ImGui Vulkan/GLFW Backend Initialization Failed";
+    }
+    return "Unknown UI Error";
+}
+
+ImGuiLayer::ImGuiLayer(PrivateToken) noexcept {}
+
+ImGuiLayer::ImGuiLayer(ImGuiLayer&& other) noexcept
+    : m_context(other.m_context)
+    , m_descriptorPool(other.m_descriptorPool)
+    , m_viewportsEnabled(other.m_viewportsEnabled) {
+
+    other.m_context = nullptr;
+    other.m_descriptorPool = VK_NULL_HANDLE;
+    other.m_viewportsEnabled = false;
+}
+
+ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
+    if (this != &other) {
+        Shutdown();
+
+        m_context = other.m_context;
+        m_descriptorPool = other.m_descriptorPool;
+        m_viewportsEnabled = other.m_viewportsEnabled;
+
+        other.m_context = nullptr;
+        other.m_descriptorPool = VK_NULL_HANDLE;
+        other.m_viewportsEnabled = false;
+    }
+    return *this;
+}
+
+bool ImGuiLayer::CreateDescriptorPool() noexcept {
+    VkDescriptorPoolSize poolSizes[] = {
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 100 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 100 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 100 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 100 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 100 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 100 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 100 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 100 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 100 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 100 },
+        { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 100 }
+    };
+
+    VkDescriptorPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+        .maxSets = 1000,
+        .poolSizeCount = static_cast<uint32_t>(std::size(poolSizes)),
+        .pPoolSizes = poolSizes
+    };
+
+    VkResult res = vkCreateDescriptorPool(m_context->GetDevice(), &poolInfo, nullptr, &m_descriptorPool);
+    VPX_VK_CHECK(res, "vkCreateDescriptorPool (ImGui)");
+    return res == VK_SUCCESS;
+}
+
+void ImGuiLayer::ApplyModernDarkTheme() noexcept {
+    ImGuiStyle& style = ImGui::GetStyle();
+
+    // Geometry & Padding
+    style.WindowRounding = 6.0f;
+    style.FrameRounding = 4.0f;
+    style.PopupRounding = 4.0f;
+    style.GrabRounding = 3.0f;
+    style.TabRounding = 4.0f;
+    style.WindowPadding = ImVec2(10.0f, 10.0f);
+    style.FramePadding = ImVec2(6.0f, 4.0f);
+    style.ItemSpacing = ImVec2(8.0f, 6.0f);
+
+    // Modern Charcoal & Slate Palette
+    ImVec4* colors = style.Colors;
+    colors[ImGuiCol_WindowBg]             = ImVec4(0.10f, 0.10f, 0.13f, 0.95f);
+    colors[ImGuiCol_Header]               = ImVec4(0.20f, 0.22f, 0.28f, 1.00f);
+    colors[ImGuiCol_HeaderHovered]        = ImVec4(0.26f, 0.28f, 0.36f, 1.00f);
+    colors[ImGuiCol_HeaderActive]         = ImVec4(0.32f, 0.34f, 0.44f, 1.00f);
+    colors[ImGuiCol_Button]               = ImVec4(0.18f, 0.20f, 0.26f, 1.00f);
+    colors[ImGuiCol_ButtonHovered]        = ImVec4(0.24f, 0.27f, 0.35f, 1.00f);
+    colors[ImGuiCol_ButtonActive]         = ImVec4(0.30f, 0.34f, 0.44f, 1.00f);
+    colors[ImGuiCol_FrameBg]              = ImVec4(0.15f, 0.16f, 0.20f, 1.00f);
+    colors[ImGuiCol_FrameBgHovered]       = ImVec4(0.20f, 0.22f, 0.28f, 1.00f);
+    colors[ImGuiCol_FrameBgActive]        = ImVec4(0.25f, 0.28f, 0.36f, 1.00f);
+    colors[ImGuiCol_TitleBg]              = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
+    colors[ImGuiCol_TitleBgActive]        = ImVec4(0.12f, 0.12f, 0.16f, 1.00f);
+    colors[ImGuiCol_CheckMark]            = ImVec4(0.38f, 0.72f, 1.00f, 1.00f);
+    colors[ImGuiCol_SliderGrab]           = ImVec4(0.38f, 0.72f, 1.00f, 1.00f);
+    colors[ImGuiCol_SliderGrabActive]     = ImVec4(0.48f, 0.82f, 1.00f, 1.00f);
+}
+
+std::expected<std::unique_ptr<ImGuiLayer>, UiError>
+ImGuiLayer::Create(const UiCreateInfo& info) noexcept {
+    if (!info.window || !info.context || !info.swapchain) {
+        VPX_LOG_ERROR(UI, "ImGuiLayer::Create failed: Null parameters provided");
+        return std::unexpected(UiError::InvalidContextOrWindow);
+    }
+
+    auto layer = std::make_unique<ImGuiLayer>(PrivateToken{});
+    auto result = layer->InitInternal(info);
+    if (!result.has_value()) {
+        return std::unexpected(result.error());
+    }
+
+    return layer;
+}
+
+std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) noexcept {
+    m_context = info.context;
+    m_viewportsEnabled = info.enableViewports;
+
+    // 1. Create Descriptor Pool
+    if (!CreateDescriptorPool()) {
+        return std::unexpected(UiError::DescriptorPoolCreationFailed);
+    }
+
+    // 2. Setup Dear ImGui Context
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    if (info.enableDocking) {
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    }
+
+    if (info.enableViewports) {
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    }
+
+    std::filesystem::path fontPath = std::filesystem::path(VPX_IMGUI_DIR) / "misc" / "fonts" / "Roboto-Medium.ttf";
+    if (std::filesystem::exists(fontPath)) {
+        io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), 16.0f); // 👈 16px smooth TrueType
+    } else {
+        io.Fonts->AddFontDefault();
+    }
+
+
+    ImGui::StyleColorsDark(); // Use Classic one for now
+
+    // 3. Initialize GLFW Backend
+    if (!ImGui_ImplGlfw_InitForVulkan(info.window->GetGlfwWindow(), true)) {
+        VPX_LOG_ERROR(UI, "ImGui_ImplGlfw_InitForVulkan failed");
+        return std::unexpected(UiError::BackendInitFailed);
+    }
+
+    // 4. Initialize Vulkan Dynamic Rendering Backend
+    VkFormat colorFormat = info.swapchain->GetImageFormat();
+    VkFormat depthFormat = info.swapchain->GetDepthFormat();
+
+    VkPipelineRenderingCreateInfo pipelineRenderingInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &colorFormat,
+        .depthAttachmentFormat = depthFormat
+    };
+
+    ImGui_ImplVulkan_InitInfo initInfo{};
+    initInfo.Instance = m_context->GetInstance();
+    initInfo.PhysicalDevice = m_context->GetPhysicalDevice();
+    initInfo.Device = m_context->GetDevice();
+    initInfo.QueueFamily = m_context->GetQueueFamilies().graphics.value();
+    initInfo.Queue = m_context->GetGraphicsQueue();
+    initInfo.DescriptorPool = m_descriptorPool;
+    initInfo.MinImageCount = info.swapchain->GetImageCount();
+    initInfo.ImageCount = info.swapchain->GetImageCount();
+    initInfo.UseDynamicRendering = true;
+    initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    initInfo.PipelineInfoMain.PipelineRenderingCreateInfo = pipelineRenderingInfo;
+
+    if (!ImGui_ImplVulkan_LoadFunctions(
+        VK_API_VERSION_1_3,
+        [](const char* functionName, void* customUserData) {
+        auto* instance = static_cast<VkInstance>(customUserData);
+        return vkGetInstanceProcAddr(instance, functionName);
+    }, m_context->GetInstance())) {
+        VPX_LOG_ERROR(UI, "ImGui_ImplVulkan_LoadFunctions failed");
+        return std::unexpected(UiError::BackendInitFailed);
+    }
+
+    if (!ImGui_ImplVulkan_Init(&initInfo)) {
+        VPX_LOG_ERROR(UI, "ImGui_ImplVulkan_Init failed");
+        ImGui_ImplGlfw_Shutdown();
+        return std::unexpected(UiError::BackendInitFailed);
+    }
+
+    VPX_LOG_INFO(UI, "Dear ImGui initialized successfully [Dynamic Rendering, Docking; {}, Viewports: {}]", info.enableDocking, info.enableViewports);
+    return {};
+}
+
+void ImGuiLayer::BeginFrame() noexcept {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+}
+
+void ImGuiLayer::EndFrame() noexcept {
+    ImGui::Render();
+}
+
+void ImGuiLayer::Render(VkCommandBuffer cmd) noexcept {
+    ImDrawData* drawData = ImGui::GetDrawData();
+    if (drawData) {
+        ImGui_ImplVulkan_RenderDrawData(drawData, cmd);
+    }
+}
+
+void ImGuiLayer::UpdatePlatformWindows() noexcept {
+    if (m_viewportsEnabled) {
+        ImGuiIO& io = ImGui::GetIO();
+        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+            ImGui::UpdatePlatformWindows();
+            ImGui::RenderPlatformWindowsDefault();
+        }
+    }
+}
+
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName) noexcept {
+    ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize;
+
+    ImGui::SetNextWindowPos(ImVec2(15.0f, 15.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.85f);
+
+    if (ImGui::Begin("VanPrismX Diagnostics", nullptr, flags)) {
+        ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "VanPrismX Engine v0.1.0");
+        ImGui::Separator();
+        ImGui::Text("GPU: %.*s", static_cast<int>(gpuName.size()), gpuName.data());
+        ImGui::Text("VRAM: %.2f GB", vramGB);
+        ImGui::Separator();
+        ImGui::Text("Frame Time: %.2f ms", frameTimeMs);
+        ImGui::Text("FPS: %.1f", fps);
+    }
+    ImGui::End();
+}
+
+void ImGuiLayer::Shutdown() noexcept {
+    if (m_context) {
+        VkDevice device = m_context->GetDevice();
+        if (device != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(device);
+        }
+
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+
+        if (m_descriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
+            m_descriptorPool = VK_NULL_HANDLE;
+        }
+
+        VPX_LOG_INFO(UI, "Dear ImGui Shutdown successfully");
+    }
+    m_context = nullptr;
+}
+
+} // End of namespace vpx::ui

@@ -66,6 +66,7 @@ std::string_view CategoryToString(LogCategory category) {
         case LogCategory::Asset: return "Asset";
         case LogCategory::Shader: return "Shader";
         case LogCategory::App: return "App";
+        case LogCategory::UI: return "UI";
     }
     return "Unknown";
 }

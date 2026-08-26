@@ -29,7 +29,8 @@ enum class LogCategory : uint8_t {
     Render, // Passes, scene graph, culling, indirect draws
     Asset,  // glTF loader, texture streaming (KTX2)
     Shader, // Slang compilation, SPIR-V reflect
-    App     // Application loop, lifecycle
+    App,    // Application loop, lifecycle
+    UI      // ImGui layer, HUD overlays, diagnostics
 };
 
 struct alignas(64) LogSlot {
