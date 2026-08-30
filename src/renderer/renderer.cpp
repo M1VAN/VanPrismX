@@ -28,6 +28,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
     , m_meshPipeline(std::move(other.m_meshPipeline))
+    , m_vertexBuffer(std::move(other.m_vertexBuffer))
     , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
     , m_clearColor(other.m_clearColor)
@@ -47,6 +48,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
         m_meshPipeline = std::move(other.m_meshPipeline);
+        m_vertexBuffer = std::move(other.m_vertexBuffer);
         m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
         m_clearColor = other.m_clearColor;
@@ -121,7 +123,9 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "triangle.frag.spv",
         .colorFormat = m_swapchain->GetImageFormat(),
         .depthFormat = m_swapchain->GetDepthFormat(),
-        .cullMode = VK_CULL_MODE_NONE
+        .cullMode = VK_CULL_MODE_NONE,
+        .pushConstantSize = sizeof(MeshPushConstants), // 8 bytes for BDA
+        .pushConstantStages = VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
     };
 
     auto pipelineResult = rhi::Pipeline::Create(pipelineInfo);
@@ -130,6 +134,29 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         return std::unexpected(RendererError::PipelineCreationFailed);
     }
     m_meshPipeline = std::move(pipelineResult.value());
+
+    // Create GPU Vertex Buffer with Buffer Device Address (BDA)
+    Vertex vertices[3] = {
+        { .position = {  0.0f, -0.5f, 0.0f, 1.0f }, .color = { 1.0f, 0.0f, 0.0f, 1.0f } }, // Top Red
+        { .position = {  0.5f,  0.5f, 0.0f, 1.0f }, .color = { 0.0f, 1.0f, 0.0f, 1.0f } }, // Bottom Right Green
+        { .position = { -0.5f,  0.5f, 0.0f, 1.0f }, .color = { 0.0f, 0.0f, 1.0f, 1.0f } }  // Bottom Left Blue
+    };
+
+    rhi::BufferCreateInfo vertexBufferInfo{
+        .context = m_context.get(),
+        .size = sizeof(vertices),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "TriangleVertexBuffer"
+    };
+
+    auto bufferResult = rhi::Buffer::Create(vertexBufferInfo);
+    if (!bufferResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create Triangle Vertex Buffer: {}", rhi::BufferErrorToString(bufferResult.error()));
+        return std::unexpected(RendererError::PipelineCreationFailed);
+    }
+    m_vertexBuffer = std::move(bufferResult.value());
+    m_vertexBuffer->Upload(vertices, sizeof(vertices));
 
     // 5. Initialize Dear ImGui UI Layer
     ui::UiCreateInfo uiInfo{
@@ -282,9 +309,23 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        // 3. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
+        // 3. Push 64-bit Buffer Device Address to Shader
+        MeshPushConstants pushConstants{
+            .vertexBufferAddress = m_vertexBuffer->GetDeviceAddress()
+        };
+        vkCmdPushConstants(
+            cmd,
+            m_meshPipeline->GetLayout(),
+            VK_SHADER_STAGE_MESH_BIT_EXT,
+            0,
+            sizeof(pushConstants),
+            &pushConstants
+        );
+
+        // 4. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
         vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
 
+        // 5. Render ImGui UI
         m_imguiLayer->Render(cmd);
     }
     vkCmdEndRendering(cmd);
@@ -354,8 +395,9 @@ void Renderer::Shutdown() noexcept {
         m_tracyGpuCtx = nullptr;
     }
 
-    m_imguiLayer.reset();
+    m_vertexBuffer.reset();
     m_meshPipeline.reset();
+    m_imguiLayer.reset();
     m_frameManager.reset();
     m_swapchain.reset();
     m_context.reset();

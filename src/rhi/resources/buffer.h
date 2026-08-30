@@ -1,0 +1,90 @@
+#pragma once
+
+#include "rhi/vulkan/context.h"
+
+#include <volk.h>
+#include <vk_mem_alloc.h>
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <span>
+#include <string_view>
+
+namespace vpx::rhi {
+
+enum class BufferError : uint8_t {
+    InvalidContext,
+    InvalidSize,
+    AllocationFailed,
+    DeviceAddressQueryFailed,
+    MapFailed
+};
+
+[[nodiscard]] std::string_view BufferErrorToString(BufferError error) noexcept;
+
+enum class BufferMemoryType : uint8_t {
+    DeviceLocal, // GPU VRAM only (high bandwidth, not CPU accessible)
+    Upload,      // CPU-to-GPU (host-visible, persistently mapped, write-combined)
+    Readback,    // GPU-to-CPU (host-visible, cached for CPU read)
+};
+
+struct BufferCreateInfo {
+    const Context* context = nullptr;
+    size_t size = 0;
+    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    BufferMemoryType memoryType = BufferMemoryType::DeviceLocal;
+    std::string_view debugName = "VulkanBuffer";
+};
+
+class Buffer final {
+private:
+    struct PrivateToken { explicit PrivateToken() = default; };
+
+public:
+    explicit Buffer(PrivateToken) noexcept;
+    ~Buffer() { Destroy(); }
+
+    // Move-only RAII semantics
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+
+    Buffer(Buffer&& other) noexcept;
+    Buffer& operator=(Buffer&& other) noexcept;
+
+    // Factory Method
+    [[nodiscard]] static std::expected<std::unique_ptr<Buffer>, BufferError>
+    Create(const BufferCreateInfo& info) noexcept;
+
+    void Destroy() noexcept;
+
+    // CPU Upload (For Upload / Host-Visible Buffers)
+    void Upload(const void* data, size_t size, size_t offset = 0) noexcept;
+
+    template <typename T>
+    void Upload(std::span<const T> data, size_t offset = 0) noexcept {
+        Upload(data.data(), data.size_bytes(), offset);
+    }
+
+    // Getters
+    [[nodiscard]] VkBuffer GetHandle() const noexcept { return m_buffer; }
+    [[nodiscard]] VkDeviceAddress GetDeviceAddress() const noexcept { return m_deviceAddress; }
+    [[nodiscard]] size_t GetSize() const noexcept { return m_size; }
+    [[nodiscard]] void* GetMappedData() noexcept { return m_mappedData; }
+    [[nodiscard]] const void* GetMappedData() const noexcept { return m_mappedData; }
+    [[nodiscard]] bool IsHostVisible() const noexcept { return m_mappedData != nullptr; }
+
+private:
+    std::expected<void, BufferError> InitInternal(const BufferCreateInfo& info) noexcept;
+
+    const Context* m_context = nullptr;
+    VkBuffer m_buffer = VK_NULL_HANDLE;
+    VmaAllocation m_allocation = VK_NULL_HANDLE;
+    VmaAllocationInfo m_allocationInfo{};
+    VkDeviceAddress m_deviceAddress = 0;
+    void* m_mappedData = nullptr;
+    size_t m_size = 0;
+    VkBufferUsageFlags m_usage = 0;
+};
+
+} // End of namespace vpx::rhi

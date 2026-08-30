@@ -412,13 +412,18 @@ bool Context::CreateLogicalDevice() noexcept {
         VK_EXT_MESH_SHADER_EXTENSION_NAME
     };
 
+    // Enable Vulkan 1.0 COre Features (shaderInt64 for 74-bit BDA pointer arithmetic)
+    VkPhysicalDeviceFeatures deviceFeatures10{};
+    deviceFeatures10.shaderInt64 = VK_TRUE; // Enables 64-bit integer instructuins in SPIR-V
+
     VkDeviceCreateInfo deviceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &features12,
         .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
         .pQueueCreateInfos = queueCreateInfos.data(),
         .enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size()),
-        .ppEnabledExtensionNames = deviceExtensions.data()
+        .ppEnabledExtensionNames = deviceExtensions.data(),
+        .pEnabledFeatures = &deviceFeatures10
     };
 
     VkResult res = vkCreateDevice(m_physicalDevice, &deviceCreateInfo, nullptr, &m_device);

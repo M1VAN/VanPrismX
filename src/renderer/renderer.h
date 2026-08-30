@@ -7,6 +7,7 @@
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
+#include "rhi/resources/buffer.h"
 
 #include <volk.h>
 
@@ -35,6 +36,17 @@ struct RendererCreateInfo {
     bool vsync = true;
     bool enableValidationLayers = true;
 };
+
+struct alignas(16) Vertex {
+    float position[4]; // (x, y, z, 1.0f)
+    float color[4]; // (r, g, b, 1.0f)
+};
+static_assert(sizeof(Vertex) == 32, "Vertex must be 32 bytes");
+
+struct alignas(8) MeshPushConstants {
+    uint64_t vertexBufferAddress = 0; // 64-bit GPU pointer
+};
+static_assert(sizeof(MeshPushConstants) == 8, "MeshPushConstants must be 8 bytes");
 
 class Renderer final {
 private:
@@ -94,6 +106,7 @@ private:
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
     std::unique_ptr<rhi::Pipeline> m_meshPipeline;
+    std::unique_ptr<rhi::Buffer> m_vertexBuffer;
     std::unique_ptr<ui::ImGuiLayer> m_imguiLayer;
     TracyVkCtx m_tracyGpuCtx = nullptr;
 

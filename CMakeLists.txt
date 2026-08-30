@@ -174,6 +174,7 @@ add_library(vpx_rhi STATIC
     src/rhi/vulkan/swapchain.cpp
     src/rhi/vulkan/frame_data.cpp
     src/rhi/pipeline/pipeline.cpp
+    src/rhi/resources/buffer.cpp
 )
 target_include_directories(vpx_rhi PUBLIC src include)
 target_link_libraries(vpx_rhi PUBLIC
