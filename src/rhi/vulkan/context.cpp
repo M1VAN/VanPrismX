@@ -402,9 +402,11 @@ bool Context::CreateLogicalDevice() noexcept {
     VkPhysicalDeviceVulkan12Features features12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &features13,
+        .shaderInt8 = VK_TRUE, // SPIR-V Int8 capability
         .descriptorIndexing = VK_TRUE,
+        .scalarBlockLayout = VK_TRUE, // scalar struct layout
         .timelineSemaphore = VK_TRUE,
-        .bufferDeviceAddress = VK_TRUE
+        .bufferDeviceAddress = VK_TRUE,
     };
 
     const std::vector<const char*> deviceExtensions = {

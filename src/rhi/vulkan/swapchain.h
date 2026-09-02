@@ -86,6 +86,7 @@ public:
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] std::span<const SwapchainImage> GetImages() const noexcept { return m_images; }
     [[nodiscard]] uint32_t GetImageCount() const noexcept { return static_cast<uint32_t>(m_images.size()); }
+    [[nodiscard]] VkImage GetDepthImage() const noexcept { return m_depthBuffer.image; }
     [[nodiscard]] VkImageView GetDepthImageView() const noexcept { return m_depthBuffer.view; }
     [[nodiscard]] VkFormat GetDepthFormat() const noexcept { return m_depthBuffer.format; }
 

@@ -28,35 +28,59 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
     , m_meshPipeline(std::move(other.m_meshPipeline))
-    , m_vertexBuffer(std::move(other.m_vertexBuffer))
     , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
+    , m_vertexBuffer(std::move(other.m_vertexBuffer))
+    , m_meshletBuffer(std::move(other.m_meshletBuffer))
+    , m_meshletVerticesBuffer(std::move(other.m_meshletVerticesBuffer))
+    , m_meshletTrianglesBuffer(std::move(other.m_meshletTrianglesBuffer))
+    , m_meshletBoundsBuffer(std::move(other.m_meshletBoundsBuffer))
+    , m_totalMeshlets(other.m_totalMeshlets)
     , m_clearColor(other.m_clearColor)
-    , m_resized(other.m_resized) {
+    , m_resized(other.m_resized)
+    , m_lastFrameTime(other.m_lastFrameTime)
+    , m_frameTimeMs(other.m_frameTimeMs)
+    , m_fps(other.m_fps)
+    , m_totalTime(other.m_totalTime) {
 
     other.m_window = nullptr;
     other.m_tracyGpuCtx = nullptr;
     other.m_resized = false;
+    other.m_totalMeshlets = 0;
+    other.m_totalTime = 0.0f;
 }
 
 Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
-        Shutdown();
+        Shutdown(); // Clean up current resources before taking ownership
 
         m_window = other.m_window;
         m_context = std::move(other.m_context);
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
         m_meshPipeline = std::move(other.m_meshPipeline);
-        m_vertexBuffer = std::move(other.m_vertexBuffer);
         m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
+
+        m_vertexBuffer = std::move(other.m_vertexBuffer);
+        m_meshletBuffer = std::move(other.m_meshletBuffer);
+        m_meshletVerticesBuffer = std::move(other.m_meshletVerticesBuffer);
+        m_meshletTrianglesBuffer = std::move(other.m_meshletTrianglesBuffer);
+        m_meshletBoundsBuffer = std::move(other.m_meshletBoundsBuffer);
+        m_totalMeshlets = other.m_totalMeshlets;
+
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
+        m_lastFrameTime = other.m_lastFrameTime;
+        m_frameTimeMs = other.m_frameTimeMs;
+        m_fps = other.m_fps;
+        m_totalTime = other.m_totalTime;
 
         other.m_window = nullptr;
         other.m_tracyGpuCtx = nullptr;
         other.m_resized = false;
+        other.m_totalMeshlets = 0;
+        other.m_totalTime = 0.0f;
     }
     return *this;
 }
@@ -116,15 +140,19 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_frameManager = std::move(frameManagerResult.value());
 
-    // 4. Initialize Mesh Shader Graphics Pipeline
+    // 4. Initialize Meshlet Graphics Pipeline
     rhi::PipelineCreateInfo pipelineInfo{
         .context = m_context.get(),
-        .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "triangle.mesh.spv",
-        .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "triangle.frag.spv",
+        .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.mesh.spv",
+        .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.frag.spv",
         .colorFormat = m_swapchain->GetImageFormat(),
         .depthFormat = m_swapchain->GetDepthFormat(),
-        .cullMode = VK_CULL_MODE_NONE,
-        .pushConstantSize = sizeof(MeshPushConstants), // 8 bytes for BDA
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .cullMode = VK_CULL_MODE_BACK_BIT, // Backface culling
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .depthTest = true, // 3D Depth test
+        .depthWrite = true, // 3D Depth write
+        .pushConstantSize = sizeof(MeshletPushConstants), // 208 bytes
         .pushConstantStages = VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
     };
 
@@ -135,30 +163,66 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_meshPipeline = std::move(pipelineResult.value());
 
-    // Create GPU Vertex Buffer with Buffer Device Address (BDA)
-    Vertex vertices[3] = {
-        { .position = {  0.0f, -0.5f, 0.0f, 1.0f }, .color = { 1.0f, 0.0f, 0.0f, 1.0f } }, // Top Red
-        { .position = {  0.5f,  0.5f, 0.0f, 1.0f }, .color = { 0.0f, 1.0f, 0.0f, 1.0f } }, // Bottom Right Green
-        { .position = { -0.5f,  0.5f, 0.0f, 1.0f }, .color = { 0.0f, 0.0f, 1.0f, 1.0f } }  // Bottom Left Blue
-    };
+    // 5. Generate Procedural Meshlets (UV Sphere)
+    MeshletData sphereData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
+    m_totalMeshlets = static_cast<uint32_t>(sphereData.meshlets.size());
 
-    rhi::BufferCreateInfo vertexBufferInfo{
+    // Vertex Buffer (MeshVertex[])
+    auto vBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sizeof(vertices),
+        .size = sphereData.vertices.size() * sizeof(MeshVertex),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "TriangleVertexBuffer"
-    };
+        .debugName = "Meshlet_VertexBuffer"
+    });
+    m_vertexBuffer = std::move(vBufRes.value());
+    m_vertexBuffer->Upload(sphereData.vertices.data(), sphereData.vertices.size() * sizeof(MeshVertex));
 
-    auto bufferResult = rhi::Buffer::Create(vertexBufferInfo);
-    if (!bufferResult.has_value()) {
-        VPX_LOG_FATAL(Render, "Failed to create Triangle Vertex Buffer: {}", rhi::BufferErrorToString(bufferResult.error()));
-        return std::unexpected(RendererError::PipelineCreationFailed);
-    }
-    m_vertexBuffer = std::move(bufferResult.value());
-    m_vertexBuffer->Upload(vertices, sizeof(vertices));
+    // Meshlet Descriptors Buffer (Meshlet[])
+    auto mBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = sphereData.meshlets.size() * sizeof(Meshlet),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "Meshlet_DescriptorBuffer"
+    });
+    m_meshletBuffer = std::move(mBufRes.value());
+    m_meshletBuffer->Upload(sphereData.meshlets.data(), sphereData.meshlets.size() * sizeof(Meshlet));
 
-    // 5. Initialize Dear ImGui UI Layer
+    // Meshlet Vertices Indirection Buffer (uint32_t[])
+    auto mvBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = sphereData.meshletVertices.size() * sizeof(uint32_t),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "Meshlet_VerticesIndexBuffer"
+    });
+    m_meshletVerticesBuffer = std::move(mvBufRes.value());
+    m_meshletVerticesBuffer->Upload(sphereData.meshletVertices.data(), sphereData.meshletVertices.size() * sizeof(uint32_t));
+
+    // Meshlet Triangles Micro-Index Buffer (uint8_t[])
+    auto mtBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = sphereData.meshletTriangles.size() * sizeof(uint8_t),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "Meshlet_TrianglesMicroIndexBuffer"
+    });
+    m_meshletTrianglesBuffer = std::move(mtBufRes.value());
+    m_meshletTrianglesBuffer->Upload(sphereData.meshletTriangles.data(), sphereData.meshletTriangles.size() * sizeof(uint8_t));
+
+    // Meshlet Bounds Buffer (MeshletBounds[])
+    auto mbBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = sphereData.bounds.size() * sizeof(MeshletBounds),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "Meshlet_BoundsBuffer"
+    });
+    m_meshletBoundsBuffer = std::move(mbBufRes.value());
+    m_meshletBoundsBuffer->Upload(sphereData.bounds.data(), sphereData.bounds.size() * sizeof(MeshletBounds));
+
+    // 6. Initialize Dear ImGui UI Layer
     ui::UiCreateInfo uiInfo{
         .window = m_window,
         .context = m_context.get(),
@@ -243,33 +307,53 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     m_imguiLayer->EndFrame();
 
     // 3. Pre-Render Barrier (Synchronizations2): UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
-    VkImageMemoryBarrier2 preRenderBarrirer{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-        .srcAccessMask = 0,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .image = colorImage,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
+    VkImageMemoryBarrier2 preBarriers[2] = {
+        // Color Barrier
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+            .srcAccessMask = 0,
+            .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .image = colorImage,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            }
+        },
+        // Depth Barrier
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+            .srcAccessMask = 0,
+            .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            .image = m_swapchain->GetDepthImage(),
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            }
         }
-    };
+    }; // End of preBarriers
 
     VkDependencyInfo preDependencyInfo{
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &preRenderBarrirer
+        .imageMemoryBarrierCount = 2,
+        .pImageMemoryBarriers = preBarriers
     };
-
     vkCmdPipelineBarrier2(cmd, &preDependencyInfo);
 
-    // 4. Begin Dynamic Rendering (Vulkan 1.3)
+    // Dynamic Rendering Attachments
     VkRenderingAttachmentInfo colorAttachment{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = colorView,
@@ -279,12 +363,27 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .clearValue = m_clearColor
     };
 
+    VkRenderingAttachmentInfo depthAttachment{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = m_swapchain->GetDepthImageView(),
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .clearValue = {
+            .depthStencil = {
+                .depth = 1.0f,
+                .stencil = 0
+            }
+        }
+    };
+
     VkRenderingInfo renderingInfo{
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
         .renderArea = { .offset = {0, 0}, .extent = extent },
         .layerCount = 1,
         .colorAttachmentCount = 1,
-        .pColorAttachments = &colorAttachment
+        .pColorAttachments = &colorAttachment,
+        .pDepthAttachment = &depthAttachment
     };
 
     vkCmdBeginRendering(cmd, &renderingInfo);
@@ -309,10 +408,39 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        // 3. Push 64-bit Buffer Device Address to Shader
-        MeshPushConstants pushConstants{
-            .vertexBufferAddress = m_vertexBuffer->GetDeviceAddress()
+        // Compute 3D Camera Matrices
+        float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
+        glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 100.0f);
+        projection[1][1] *= -1.0f; // Invert Y for Vulkan
+
+        glm::mat4 view = glm::lookAt(
+            glm::vec3(0.0f, 1.5f, 3.5f), // Camera position
+            glm::vec3(0.0f, 0.0f, 0.0f), // Look at center
+            glm::vec3(0.0f, 1.0f, 0.0f)  // Up
+        );
+
+        m_totalTime += m_frameTimeMs * 0.001f;
+        glm::mat4 model = glm::rotate(glm::mat4(1.0f), m_totalTime * 0.8f, glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::rotate(model, m_totalTime * 0.3f, glm::vec3(1.0f, 0.0f, 0.0f));
+
+        glm::mat4 mvp = projection * view * model;
+
+        // 3. Push 208-byte Constants (Matrices + BDA Pointers + Metadata)
+        MeshletPushConstants pushConstants{
+            .modelViewProjection = mvp,
+            .modelMatrix = model,
+            .vertexBufferAddress = m_vertexBuffer->GetDeviceAddress(),
+            .meshletBufferAddress = m_meshletBuffer->GetDeviceAddress(),
+            .meshletVerticesAddress = m_meshletVerticesBuffer->GetDeviceAddress(),
+            .meshletTrianglesAddress = m_meshletTrianglesBuffer->GetDeviceAddress(),
+            .meshletBoundsAddress = m_meshletBoundsBuffer->GetDeviceAddress(),
+            .totalMeshlets = m_totalMeshlets,
+            .instanceID = 0,
+            .materialID = 0,
+            .time = m_totalTime,
+            .padding = {0, 0, 0, 0, 0, 0}
         };
+
         vkCmdPushConstants(
             cmd,
             m_meshPipeline->GetLayout(),
@@ -323,7 +451,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         );
 
         // 4. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
-        vkCmdDrawMeshTasksEXT(cmd, 1, 1, 1);
+        vkCmdDrawMeshTasksEXT(cmd, m_totalMeshlets, 1, 1);
 
         // 5. Render ImGui UI
         m_imguiLayer->Render(cmd);
@@ -385,22 +513,44 @@ void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
 }
 
 void Renderer::Shutdown() noexcept {
-    if (m_context) {
-        // 1. Wait for GPU to finish all in-flight work first
+    // 1. Wait for GPU to finish all in-flight rendering work first
+    if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(m_context->GetDevice());
     }
 
-    if (m_tracyGpuCtx) {
+    // 2. Destroy Tracy GPU Profiler Context (frees Vulkan query pools)
+    if (m_tracyGpuCtx != nullptr) {
         rhi::DestroyGpuProfilerContext(m_tracyGpuCtx);
         m_tracyGpuCtx = nullptr;
     }
 
+    // 3. Destroy all GPU Meshlet BDA Buffers (Must happen while VMA allocator is alive)
     m_vertexBuffer.reset();
+    m_meshletBuffer.reset();
+    m_meshletVerticesBuffer.reset();
+    m_meshletTrianglesBuffer.reset();
+    m_meshletBoundsBuffer.reset();
+    m_totalMeshlets = 0;
+
+    // 4. Destroy Graphics Pipeline (frees VkPipeline and VkPipelineLayout)
     m_meshPipeline.reset();
+
+    // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
     m_imguiLayer.reset();
+
+    // 6. Destroy Frame Manager (frees timeline semaphores, command pools, and command buffers)
     m_frameManager.reset();
+
+    // 7. Destroy Swapchain (frees swapchain images, image views, and depth buffers)
     m_swapchain.reset();
+
+    // 8. Destroy Context (frees VMA Allocator, VkDevice, Queues, and VkInstance)
     m_context.reset();
+    m_resized = false;
+    m_totalTime = 0.0f;
+    m_frameTimeMs = 0.0f;
+    m_fps = 0.0f;
+
     m_window = nullptr;
 
     VPX_LOG_INFO(Render, "Renderer shut down successfully");

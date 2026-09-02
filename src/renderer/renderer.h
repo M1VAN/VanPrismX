@@ -8,8 +8,11 @@
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
 #include "rhi/resources/buffer.h"
+#include "renderer/scene/meshlet.h"
 
 #include <volk.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <expected>
 #include <memory>
@@ -37,16 +40,29 @@ struct RendererCreateInfo {
     bool enableValidationLayers = true;
 };
 
-struct alignas(16) Vertex {
-    float position[4]; // (x, y, z, 1.0f)
-    float color[4]; // (r, g, b, 1.0f)
-};
-static_assert(sizeof(Vertex) == 32, "Vertex must be 32 bytes");
+// 208-byte GPU PushConstant Block (16-byte aligned)
+struct alignas(16) MeshletPushConstants {
+    // 1. Matrices (128 bytes)
+    glm::mat4 modelViewProjection; // 64 bytes (Clip space)
+    glm::mat4 modelMatrix;         // 64 bytes (World space)
 
-struct alignas(8) MeshPushConstants {
-    uint64_t vertexBufferAddress = 0; // 64-bit GPU pointer
+    // 2. 64-bit BDA Pointers (40 bytes)
+    uint64_t vertexBufferAddress;    // 8 bytes (MeshVertex[])
+    uint64_t meshletBufferAddress;   // 8 bytes (Meshlet[])
+    uint64_t meshletVerticesAddress; // 8 bytes (uint32_t[] indirection)
+    uint64_t meshletTrianglesAddress; // 8 bytes (uint8_t[] micro-indices)
+    uint64_t meshletBoundsAddress;   // 8 bytes (MeshletBounds[] for Task Shader culling)
+
+    // 3. Scene & Culling Metadata (16 bytes)
+    uint32_t totalMeshlets; // 4 bytes
+    uint32_t instanceID;    // 4 bytes
+    uint32_t materialID;    // 4 bytes
+    float time;             // 4 bytes (animated shaders / debug)
+
+    // 4. Padding to 16-byte alignment (24 bytes)
+    uint32_t padding[6]; // 24 bytes
 };
-static_assert(sizeof(MeshPushConstants) == 8, "MeshPushConstants must be 8 bytes");
+static_assert(sizeof(MeshletPushConstants) == 208, "MeshletPushConstants must be 208 bytes");
 
 class Renderer final {
 private:
@@ -106,9 +122,16 @@ private:
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
     std::unique_ptr<rhi::Pipeline> m_meshPipeline;
-    std::unique_ptr<rhi::Buffer> m_vertexBuffer;
     std::unique_ptr<ui::ImGuiLayer> m_imguiLayer;
     TracyVkCtx m_tracyGpuCtx = nullptr;
+
+    // GPU Meshlet BDA Buffers
+    std::unique_ptr<rhi::Buffer> m_vertexBuffer;
+    std::unique_ptr<rhi::Buffer> m_meshletBuffer;
+    std::unique_ptr<rhi::Buffer> m_meshletVerticesBuffer;
+    std::unique_ptr<rhi::Buffer> m_meshletTrianglesBuffer;
+    std::unique_ptr<rhi::Buffer> m_meshletBoundsBuffer;
+    uint32_t m_totalMeshlets = 0;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;
@@ -116,6 +139,7 @@ private:
     std::chrono::high_resolution_clock::time_point m_lastFrameTime{};
     float m_frameTimeMs = 0.0f;
     float m_fps = 0.0f;
+    float m_totalTime = 0.0f; // Elapse time for animation / debug
 };
 
 } // End of namespace vpx::renderer

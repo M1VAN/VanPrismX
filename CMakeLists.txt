@@ -120,32 +120,33 @@ file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
 #Compile triangle.mesh.slang -> triangle.mesh.spv
 add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/triangle.mesh.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/triangle.mesh.slang"
+    OUTPUT "${SHADER_BIN_DIR}/meshlet.mesh.spv"
+    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.mesh.slang"
             -stage mesh
             -target spirv
+            -fvk-use-scalar-layout # Generates scalar SPIR-V layout
             -entry main
-            -o "${SHADER_BIN_DIR}/triangle.mesh.spv"
-    DEPENDS "${SHADER_SRC_DIR}/triangle.mesh.slang"
-    COMMENT "Compiling Slang Fragment Shader: triangle.mesh.slang"
+            -o "${SHADER_BIN_DIR}/meshlet.mesh.spv"
+    DEPENDS "${SHADER_SRC_DIR}/meshlet.mesh.slang"
+    COMMENT "Compiling Slang Fragment Shader: meshlet.mesh.slang"
 )
 
 # Compile triangle.frag.slang -> triangle.frag.spv
 add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/triangle.frag.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/triangle.frag.slang"
+    OUTPUT "${SHADER_BIN_DIR}/meshlet.frag.spv"
+    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.frag.slang"
             -stage fragment
             -target spirv
             -entry main
-            -o "${SHADER_BIN_DIR}/triangle.frag.spv"
-    DEPENDS "${SHADER_SRC_DIR}/triangle.frag.slang"
-    COMMENT "Compiling Slang Fragment Shader: triangle.frag.slang"
+            -o "${SHADER_BIN_DIR}/meshlet.frag.spv"
+    DEPENDS "${SHADER_SRC_DIR}/meshlet.frag.slang"
+    COMMENT "Compiling Slang Fragment Shader: meshlet.frag.slang"
 )
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
-        "${SHADER_BIN_DIR}/triangle.mesh.spv"
-        "${SHADER_BIN_DIR}/triangle.frag.spv"
+        "${SHADER_BIN_DIR}/meshlet.mesh.spv"
+        "${SHADER_BIN_DIR}/meshlet.frag.spv"
 )
 
 # ============================================================
@@ -214,6 +215,7 @@ target_compile_definitions(vpx_ui PUBLIC
 # Renderer Module
 add_library(vpx_renderer STATIC
     src/renderer/renderer.cpp
+    src/renderer/scene/meshlet.cpp
 )
 target_include_directories(vpx_renderer PUBLIC src include)
 target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui)

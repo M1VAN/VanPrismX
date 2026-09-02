@@ -238,6 +238,13 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
 }
 
 void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName) noexcept {
+    (void)frameTimeMs;
+    (void)fps;
+
+    ImGuiIO& io = ImGui::GetIO();
+    float smoothedFps = io.Framerate;
+    float smoothedMs = 1000.0f / (smoothedFps > 0.0f ? smoothedFps : 1.0f);
+
     ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize;
 
     ImGui::SetNextWindowPos(ImVec2(15.0f, 15.0f), ImGuiCond_FirstUseEver);
@@ -249,8 +256,8 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
         ImGui::Text("GPU: %.*s", static_cast<int>(gpuName.size()), gpuName.data());
         ImGui::Text("VRAM: %.2f GB", vramGB);
         ImGui::Separator();
-        ImGui::Text("Frame Time: %.2f ms", frameTimeMs);
-        ImGui::Text("FPS: %.1f", fps);
+        ImGui::Text("Frame Time: %.2f ms", smoothedMs);
+        ImGui::Text("FPS: %.1f", smoothedFps);
     }
     ImGui::End();
 }
