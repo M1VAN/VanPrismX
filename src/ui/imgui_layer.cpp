@@ -237,7 +237,7 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
     }
 }
 
-void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName) noexcept {
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo) noexcept {
     (void)frameTimeMs;
     (void)fps;
 
@@ -258,6 +258,31 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
         ImGui::Separator();
         ImGui::Text("Frame Time: %.2f ms", smoothedMs);
         ImGui::Text("FPS: %.1f", smoothedFps);
+
+        // Camera Controls Section inside Diagnostics
+        if (cameraInfo) {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Camera Controls");
+
+            // 1. Camera Mode Combo
+            const char* modes[] = { "Orbit (Arcball)", "Fly (First-Person)" };
+            ImGui::Combo("Mode", &cameraInfo->mode, modes, 2);
+
+            // 2. Coordinates
+            ImGui::Text("Position: [%.2f, %.2f, %.2f]", cameraInfo->posX, cameraInfo->posY, cameraInfo->posZ);
+            if (cameraInfo->mode == 0) {
+                ImGui::Text("Target: [%.2f, %.2f, %.2f]", cameraInfo->targetX, cameraInfo->targetY, cameraInfo->targetZ);
+            }
+
+            // 3. Speed & Sensitivity Tuning
+            ImGui::SliderFloat("Speed", &cameraInfo->moveSpeed, 0.5f, 20.0f, "%.1f");
+            ImGui::SliderFloat("Sensitivity", &cameraInfo->mouseSensitivity, 0.01f, 1.0f, "%.2f");
+
+            // 4. Reset View Button
+            if (ImGui::Button("Reset Camera View")) {
+                cameraInfo->requestReset = true;
+            }
+        }
     }
     ImGui::End();
 }

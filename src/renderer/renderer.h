@@ -8,7 +8,7 @@
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
 #include "rhi/resources/buffer.h"
-#include "renderer/scene/meshlet.h"
+#include "renderer/scene/camera.h"
 
 #include <volk.h>
 #include <glm/glm.hpp>
@@ -111,10 +111,15 @@ public:
     [[nodiscard]] ui::ImGuiLayer* GetImGuiLayer() noexcept { return m_imguiLayer.get(); }
     [[nodiscard]] const ui::ImGuiLayer* GetImGuiLayer() const noexcept { return m_imguiLayer.get(); }
 
+    // Camera Accessors
+    [[nodiscard]] Camera& GetCamera() noexcept { return m_camera; }
+    [[nodiscard]] const Camera& GetCamera() const noexcept { return m_camera; }
 
     [[nodiscard]] TracyVkCtx GetGpuProfilerContext() const noexcept { return m_tracyGpuCtx; }
 private:
     std::expected<void, RendererError> InitInternal(const RendererCreateInfo& info) noexcept;
+
+    Camera m_camera;
 
     const core::Window* m_window = nullptr;
 

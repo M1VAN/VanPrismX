@@ -29,6 +29,15 @@ struct UiCreateInfo {
     bool enableViewports = false;
 };
 
+struct CameraDiagnosticsInfo {
+  int mode = 0; // 0 - Orbit, 1 = Fly
+  float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
+  float targetX = 0.0f, targetY = 0.0f, targetZ = 0.0f;
+  float moveSpeed = 4.0f;
+  float mouseSensitivity = 0.15f;
+  bool requestReset = false;
+};
+
 class ImGuiLayer final {
 private:
     struct PrivateToken { explicit PrivateToken() = default; };
@@ -59,7 +68,7 @@ public:
     void UpdatePlatformWindows() noexcept;
 
     // Diagnostics / Metrics Overlay
-    void DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName) noexcept;
+    void DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo = nullptr) noexcept;
 
 private:
     std::expected<void, UiError> InitInternal(const UiCreateInfo& info) noexcept;

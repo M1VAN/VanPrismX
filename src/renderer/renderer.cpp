@@ -1,8 +1,8 @@
 #include "renderer.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/tracy_gpu.h"
-
 #include "core/logging.h"
+#include "scene/meshlet.h"
 
 namespace vpx::renderer {
 
@@ -103,6 +103,12 @@ Renderer::Create(const RendererCreateInfo& info) noexcept {
 
 std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateInfo& info) noexcept {
     m_window = info.window;
+
+    // Initialize Camera Aspect Ratio from Window
+    if (m_window) {
+        float aspect = static_cast<float>(m_window->GetWidth()) / static_cast<float>(m_window->GetHeight() > 0 ? m_window->GetHeight() : 1);
+        m_camera.SetAspect(aspect);
+    }
 
     // 1. Initialize Vulkan 1.3 Context
     rhi::ContextCreateInfo contextInfo{
@@ -299,14 +305,49 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     }
     m_lastFrameTime = currentTime;
 
+    // Live Camera Update (Processes mouse/keyboard, isolated from ImGui)
+    float deltaTime = m_frameTimeMs * 0.001f;
+    if (m_window) {
+        m_camera.Update(*m_window, deltaTime);
+    }
+
+    // 1. Prepare Camera Telemetry
+    const glm::vec3& camPos = m_camera.GetPosition();
+    const glm::vec3& camTarget = m_camera.GetTarget();
+
+    ui::CameraDiagnosticsInfo camInfo{
+        .mode = (m_camera.GetMode() == CameraMode::Orbit) ? 0 : 1,
+        .posX = camPos.x,
+        .posY = camPos.y,
+        .posZ = camPos.z,
+        .targetX = camTarget.x,
+        .targetY = camTarget.y,
+        .targetZ = camTarget.z,
+        .moveSpeed = m_camera.GetMoveSpeed(),
+        .mouseSensitivity = m_camera.GetSensitivity(),
+        .requestReset = false
+    };
+
     // Begin UI Frame & Draw Diagnostics
     m_imguiLayer->BeginFrame();
     const auto& gpuInfo = m_context->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name);
+    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo);
     m_imguiLayer->EndFrame();
 
-    // 3. Pre-Render Barrier (Synchronizations2): UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
+    // Apply User Changes back to Camera
+    CameraMode selectedMode = (camInfo.mode == 0) ? CameraMode::Orbit : CameraMode::Fly;
+    if (selectedMode != m_camera.GetMode()) {
+        m_camera.SetMode(selectedMode);
+    }
+    m_camera.SetMoveSpeed(camInfo.moveSpeed);
+    m_camera.SetSensitivity(camInfo.mouseSensitivity);
+
+    if (camInfo.requestReset) {
+        m_camera.LookAt(glm::vec3(0.0f, 1.5f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f));
+    }
+
+    // 3. Pre-Render Barriers
     VkImageMemoryBarrier2 preBarriers[2] = {
         // Color Barrier
         {
@@ -408,22 +449,13 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        // Compute 3D Camera Matrices
-        float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
-        glm::mat4 projection = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 100.0f);
-        projection[1][1] *= -1.0f; // Invert Y for Vulkan
-
-        glm::mat4 view = glm::lookAt(
-            glm::vec3(0.0f, 1.5f, 3.5f), // Camera position
-            glm::vec3(0.0f, 0.0f, 0.0f), // Look at center
-            glm::vec3(0.0f, 1.0f, 0.0f)  // Up
-        );
-
         m_totalTime += m_frameTimeMs * 0.001f;
-        glm::mat4 model = glm::rotate(glm::mat4(1.0f), m_totalTime * 0.8f, glm::vec3(0.0f, 1.0f, 0.0f));
-        model = glm::rotate(model, m_totalTime * 0.3f, glm::vec3(1.0f, 0.0f, 0.0f));
 
-        glm::mat4 mvp = projection * view * model;
+        // World transform (Stationary identity so we can orbit around the object, or keep it rotating)
+        glm::mat4 model = glm::mat4(1.0f);
+
+        // Compute MVP directly from our interactive Camera
+        glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
 
         // 3. Push 208-byte Constants (Matrices + BDA Pointers + Metadata)
         MeshletPushConstants pushConstants{
@@ -508,8 +540,10 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
 }
 
 void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
-    (void)width; (void)height;
     m_resized = true;
+    if (width > 0 && height > 0) {
+        m_camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
+    }
 }
 
 void Renderer::Shutdown() noexcept {

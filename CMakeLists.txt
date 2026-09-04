@@ -216,6 +216,7 @@ target_compile_definitions(vpx_ui PUBLIC
 add_library(vpx_renderer STATIC
     src/renderer/renderer.cpp
     src/renderer/scene/meshlet.cpp
+    src/renderer/scene/camera.cpp
 )
 target_include_directories(vpx_renderer PUBLIC src include)
 target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui)
