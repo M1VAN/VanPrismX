@@ -1,7 +1,8 @@
 #pragma once
 
+#include "core/geometry.h"
+
 #include <cstdint>
-#include <memory>
 #include <span>
 #include <vector>
 
@@ -11,12 +12,8 @@ namespace vpx::renderer {
 constexpr size_t k_MaxMeshletVertices = 64;
 constexpr size_t k_MaxMeshletTriangles = 126;
 
-// 1. Packed 3D Vertex (32 bytes, 16-byte aligned)
-struct alignas(16) MeshVertex {
-    float position[3]; // (x, y, z)
-    float uv[2];       // (u, v)
-    float normal[3];   // (nx, ny, nz)
-};
+// 1. Packed 3D Vertex (32 bytes, 16-byte aligned) (check src/core/geometry.h)
+using MeshVertex = vpx::MeshVertex;
 static_assert(sizeof(MeshVertex) == 32, "MeshVertex must be 32 bytes");
 
 // 2. GPU Meshlet Descriptor (16 bytes, 16-byte aligned)

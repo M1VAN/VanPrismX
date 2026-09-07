@@ -109,6 +109,15 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+# Fastgltf (SIMD-accelerated C++20 glTF 2.0 Loader)
+set(FASTGLTF_ENABLE_DEPRECATED_WARNINGS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    fastgltf
+    GIT_REPOSITORY https://github.com/spnda/fastgltf.git
+    GIT_TAG        v0.9.0
+)
+FetchContent_MakeAvailable(fastgltf)
+
 # ============================================================
 # Slang Shader Compiler Target
 # ============================================================
@@ -212,6 +221,13 @@ target_compile_definitions(vpx_ui PUBLIC
     VPX_IMGUI_DIR="${imgui_SOURCE_DIR}"
 )
 
+# Assets Module
+add_library(vpx_assets STATIC
+    src/assets/loaders/gltf_loader.cpp
+)
+target_include_directories(vpx_assets PUBLIC src include)
+target_link_libraries(vpx_assets PUBLIC vpx_core fastgltf)
+
 # Renderer Module
 add_library(vpx_renderer STATIC
     src/renderer/renderer.cpp
@@ -219,7 +235,7 @@ add_library(vpx_renderer STATIC
     src/renderer/scene/camera.cpp
 )
 target_include_directories(vpx_renderer PUBLIC src include)
-target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui)
+target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui vpx_assets)
 
 # Ensure shaders compile before renderer builds & expose shader path
 add_dependencies(vpx_renderer vpx_shaders)

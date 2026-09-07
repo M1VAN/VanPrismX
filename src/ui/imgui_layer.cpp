@@ -265,7 +265,7 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
             ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Camera Controls");
 
             // 1. Camera Mode Combo
-            const char* modes[] = { "Orbit (Arcball)", "Fly (First-Person)" };
+            const char* modes[] = { "Orbit mode", "Fly mode" };
             ImGui::Combo("Mode", &cameraInfo->mode, modes, 2);
 
             // 2. Coordinates

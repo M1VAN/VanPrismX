@@ -3,6 +3,7 @@
 #include "rhi/vulkan/tracy_gpu.h"
 #include "core/logging.h"
 #include "scene/meshlet.h"
+#include "assets/loaders/gltf_loader.h"
 
 namespace vpx::renderer {
 
@@ -170,63 +171,131 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     m_meshPipeline = std::move(pipelineResult.value());
 
     // 5. Generate Procedural Meshlets (UV Sphere)
-    MeshletData sphereData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
-    m_totalMeshlets = static_cast<uint32_t>(sphereData.meshlets.size());
+    auto modelResult = assets::GltfLoader::LoadFromFile("src/assets/models/bistro.gltf");
+    MeshletData meshletData;
+    if (modelResult.has_value()) {
+        VPX_PROFILE_ZONE_COLOR("meshletData", ::vpx::profile_color::GpuMesh);
+        const auto& model = modelResult.value();
+
+
+        size_t totalVertices = 0;
+        size_t totalIndices = 0;
+        for (const auto& node : model.nodes) {
+            if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= model.meshes.size()) continue;
+            const auto& mesh = model.meshes[node.meshIndex];
+            for (const auto& prim : mesh.primitives) {
+                totalVertices += prim.vertices.size();
+                totalIndices += prim.indices.size();
+            }
+        }
+
+        // Flatten all primitives across all scene nodes using their worldTransform
+        std::vector<MeshVertex> allVertices;
+        std::vector<uint32_t> allIndices;
+        allVertices.reserve(totalVertices);
+        allIndices.reserve(totalIndices);
+
+        for (const auto& node : model.nodes) {
+            // Compute normalMat once per node, not inside for loop, saves a lot of time
+            glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(node.worldTransform)));
+            if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= model.meshes.size()) continue;
+
+            const auto& mesh = model.meshes[node.meshIndex];
+            for (const auto& prim : mesh.primitives) {
+                uint32_t vertexOffset = static_cast<uint32_t>(allVertices.size());
+
+                for (const auto& v: prim.vertices) {
+                    MeshVertex transformed = v;
+                    glm::vec4 worldPos = node.worldTransform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
+                    transformed.position[0] = worldPos.x;
+                    transformed.position[1] = worldPos.y;
+                    transformed.position[2] = worldPos.z;
+
+                    glm::vec3 worldNorm = glm::normalize(normalMat * glm::vec3(v.normal[0], v.normal[1], v.normal[2]));
+                    transformed.normal[0] = worldNorm.x;
+                    transformed.normal[1] = worldNorm.y;
+                    transformed.normal[2] = worldNorm.z;
+
+                    allVertices.push_back(transformed);
+                }
+
+                for (uint32_t idx : prim.indices) {
+                    allIndices.push_back(vertexOffset + idx);
+                }
+            }
+        }
+
+        if (!allVertices.empty() && !allIndices.empty()) {
+            meshletData = MeshletBuilder::BuildMeshlets(allVertices, allIndices);
+        } else {
+            meshletData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
+        }
+
+        // Auto-frame Camera to model's exact bounding sphere
+        glm::vec3 center(model.boundingSphereCenter[0], model.boundingSphereCenter[1], model.boundingSphereCenter[2]);
+        float radius = std::max(model.boundingSphereRadius, 0.5f);
+        m_camera.LookAt(center + glm::vec3(0.0f, radius * 0.5f, radius * 2.2f), center);
+    }
+
+    m_totalMeshlets = static_cast<uint32_t>(meshletData.meshlets.size());
+
+    //MeshletData sphereData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
+    //m_totalMeshlets = static_cast<uint32_t>(sphereData.meshlets.size());
 
     // Vertex Buffer (MeshVertex[])
     auto vBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sphereData.vertices.size() * sizeof(MeshVertex),
+        .size = meshletData.vertices.size() * sizeof(MeshVertex),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = "Meshlet_VertexBuffer"
     });
     m_vertexBuffer = std::move(vBufRes.value());
-    m_vertexBuffer->Upload(sphereData.vertices.data(), sphereData.vertices.size() * sizeof(MeshVertex));
+    m_vertexBuffer->Upload(meshletData.vertices.data(), meshletData.vertices.size() * sizeof(MeshVertex));
 
     // Meshlet Descriptors Buffer (Meshlet[])
     auto mBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sphereData.meshlets.size() * sizeof(Meshlet),
+        .size = meshletData.meshlets.size() * sizeof(Meshlet),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = "Meshlet_DescriptorBuffer"
     });
     m_meshletBuffer = std::move(mBufRes.value());
-    m_meshletBuffer->Upload(sphereData.meshlets.data(), sphereData.meshlets.size() * sizeof(Meshlet));
+    m_meshletBuffer->Upload(meshletData.meshlets.data(), meshletData.meshlets.size() * sizeof(Meshlet));
 
     // Meshlet Vertices Indirection Buffer (uint32_t[])
     auto mvBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sphereData.meshletVertices.size() * sizeof(uint32_t),
+        .size = meshletData.meshletVertices.size() * sizeof(uint32_t),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = "Meshlet_VerticesIndexBuffer"
     });
     m_meshletVerticesBuffer = std::move(mvBufRes.value());
-    m_meshletVerticesBuffer->Upload(sphereData.meshletVertices.data(), sphereData.meshletVertices.size() * sizeof(uint32_t));
+    m_meshletVerticesBuffer->Upload(meshletData.meshletVertices.data(), meshletData.meshletVertices.size() * sizeof(uint32_t));
 
     // Meshlet Triangles Micro-Index Buffer (uint8_t[])
     auto mtBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sphereData.meshletTriangles.size() * sizeof(uint8_t),
+        .size = meshletData.meshletTriangles.size() * sizeof(uint8_t),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = "Meshlet_TrianglesMicroIndexBuffer"
     });
     m_meshletTrianglesBuffer = std::move(mtBufRes.value());
-    m_meshletTrianglesBuffer->Upload(sphereData.meshletTriangles.data(), sphereData.meshletTriangles.size() * sizeof(uint8_t));
+    m_meshletTrianglesBuffer->Upload(meshletData.meshletTriangles.data(), meshletData.meshletTriangles.size() * sizeof(uint8_t));
 
     // Meshlet Bounds Buffer (MeshletBounds[])
     auto mbBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
-        .size = sphereData.bounds.size() * sizeof(MeshletBounds),
+        .size = meshletData.bounds.size() * sizeof(MeshletBounds),
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = "Meshlet_BoundsBuffer"
     });
     m_meshletBoundsBuffer = std::move(mbBufRes.value());
-    m_meshletBoundsBuffer->Upload(sphereData.bounds.data(), sphereData.bounds.size() * sizeof(MeshletBounds));
+    m_meshletBoundsBuffer->Upload(meshletData.bounds.data(), meshletData.bounds.size() * sizeof(MeshletBounds));
 
     // 6. Initialize Dear ImGui UI Layer
     ui::UiCreateInfo uiInfo{
