@@ -127,7 +127,20 @@ set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
 set(SHADER_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
-#Compile triangle.mesh.slang -> triangle.mesh.spv
+# Compile meshlet.task.slang -> meshlet.tasl.spv
+add_custom_command(
+    OUTPUT "${SHADER_BIN_DIR}/meshlet.task.spv"
+    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.task.slang"
+            -stage amplification
+            -target spirv
+            -fvk-use-scalar-layout
+            -entry main
+            -o "${SHADER_BIN_DIR}/meshlet.task.spv"
+    DEPENDS "${SHADER_SRC_DIR}/meshlet.task.slang"
+    COMMENT "Compiling Slang Task Shader: meshlet.task.slang"
+)
+
+# Compile meshlet.mesh.slang -> meshlet.mesh.spv
 add_custom_command(
     OUTPUT "${SHADER_BIN_DIR}/meshlet.mesh.spv"
     COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.mesh.slang"
@@ -140,7 +153,7 @@ add_custom_command(
     COMMENT "Compiling Slang Fragment Shader: meshlet.mesh.slang"
 )
 
-# Compile triangle.frag.slang -> triangle.frag.spv
+# Compile meshlet.frag.slang -> meshlet.frag.spv
 add_custom_command(
     OUTPUT "${SHADER_BIN_DIR}/meshlet.frag.spv"
     COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.frag.slang"
@@ -154,6 +167,7 @@ add_custom_command(
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
+        "${SHADER_BIN_DIR}/meshlet.task.spv"
         "${SHADER_BIN_DIR}/meshlet.mesh.spv"
         "${SHADER_BIN_DIR}/meshlet.frag.spv"
 )

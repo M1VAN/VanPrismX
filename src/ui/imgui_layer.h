@@ -38,6 +38,14 @@ struct CameraDiagnosticsInfo {
   bool requestReset = false;
 };
 
+struct CullingDiagnosticsInfo {
+    uint32_t totalMeshlets = 0;
+    uint32_t visibleMeshlets = 0;
+    bool enableFrustum = true;
+    bool enableCone = true;
+    bool freezeCullingView = false;
+};
+
 class ImGuiLayer final {
 private:
     struct PrivateToken { explicit PrivateToken() = default; };
@@ -68,7 +76,14 @@ public:
     void UpdatePlatformWindows() noexcept;
 
     // Diagnostics / Metrics Overlay
-    void DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo = nullptr) noexcept;
+    void DrawDiagnostics(
+        float frameTimeMs,
+        float fps,
+        double vramGB,
+        std::string_view gpuName,
+        CameraDiagnosticsInfo* cameraInfo = nullptr,
+        CullingDiagnosticsInfo* cullingInfo = nullptr
+    ) noexcept;
 
 private:
     std::expected<void, UiError> InitInternal(const UiCreateInfo& info) noexcept;

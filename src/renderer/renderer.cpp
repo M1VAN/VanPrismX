@@ -36,7 +36,13 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_meshletVerticesBuffer(std::move(other.m_meshletVerticesBuffer))
     , m_meshletTrianglesBuffer(std::move(other.m_meshletTrianglesBuffer))
     , m_meshletBoundsBuffer(std::move(other.m_meshletBoundsBuffer))
+    , m_cullingParamsBuffer(std::move(other.m_cullingParamsBuffer))
+    , m_cullingOutputBuffer(std::move(other.m_cullingOutputBuffer))
     , m_totalMeshlets(other.m_totalMeshlets)
+    , m_enableFrustumCulling(other.m_enableFrustumCulling)
+    , m_enableConeCulling(other.m_enableConeCulling)
+    , m_freezeCullingView(other.m_freezeCullingView)
+    , m_visibleMeshlets(other.m_visibleMeshlets)
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized)
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -48,6 +54,8 @@ Renderer::Renderer(Renderer&& other) noexcept
     other.m_tracyGpuCtx = nullptr;
     other.m_resized = false;
     other.m_totalMeshlets = 0;
+    other.m_visibleMeshlets = 0;
+    other.m_freezeCullingView = false;
     other.m_totalTime = 0.0f;
 }
 
@@ -68,7 +76,13 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_meshletVerticesBuffer = std::move(other.m_meshletVerticesBuffer);
         m_meshletTrianglesBuffer = std::move(other.m_meshletTrianglesBuffer);
         m_meshletBoundsBuffer = std::move(other.m_meshletBoundsBuffer);
+        m_cullingParamsBuffer = std::move(other.m_cullingParamsBuffer);
+        m_cullingOutputBuffer = std::move(other.m_cullingOutputBuffer);
         m_totalMeshlets = other.m_totalMeshlets;
+        m_enableFrustumCulling = other.m_enableFrustumCulling;
+        m_enableConeCulling = other.m_enableConeCulling;
+        m_freezeCullingView = other.m_freezeCullingView;
+        m_visibleMeshlets = other.m_visibleMeshlets;
 
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
@@ -81,6 +95,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         other.m_tracyGpuCtx = nullptr;
         other.m_resized = false;
         other.m_totalMeshlets = 0;
+        other.m_visibleMeshlets = 0;
+        other.m_freezeCullingView = false;
         other.m_totalTime = 0.0f;
     }
     return *this;
@@ -152,6 +168,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .context = m_context.get(),
         .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.mesh.spv",
         .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.frag.spv",
+        .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
         .colorFormat = m_swapchain->GetImageFormat(),
         .depthFormat = m_swapchain->GetDepthFormat(),
         .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
@@ -160,7 +177,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .depthTest = true, // 3D Depth test
         .depthWrite = true, // 3D Depth write
         .pushConstantSize = sizeof(MeshletPushConstants), // 208 bytes
-        .pushConstantStages = VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
+        .pushConstantStages = VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
     };
 
     auto pipelineResult = rhi::Pipeline::Create(pipelineInfo);
@@ -171,7 +188,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     m_meshPipeline = std::move(pipelineResult.value());
 
     // 5. Generate Procedural Meshlets (UV Sphere)
-    auto modelResult = assets::GltfLoader::LoadFromFile("src/assets/models/bistro.gltf");
+        auto modelResult = assets::GltfLoader::LoadFromFile("src/assets/models/ABeautifulGame.gltf");
     MeshletData meshletData;
     if (modelResult.has_value()) {
         VPX_PROFILE_ZONE_COLOR("meshletData", ::vpx::profile_color::GpuMesh);
@@ -239,9 +256,6 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
 
     m_totalMeshlets = static_cast<uint32_t>(meshletData.meshlets.size());
 
-    //MeshletData sphereData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
-    //m_totalMeshlets = static_cast<uint32_t>(sphereData.meshlets.size());
-
     // Vertex Buffer (MeshVertex[])
     auto vBufRes = rhi::Buffer::Create({
         .context = m_context.get(),
@@ -297,6 +311,25 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     m_meshletBoundsBuffer = std::move(mbBufRes.value());
     m_meshletBoundsBuffer->Upload(meshletData.bounds.data(), meshletData.bounds.size() * sizeof(MeshletBounds));
 
+    // Culling Parameters & Outputs Buffer
+    auto cpBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = rhi::k_MaxFramesInFlight * sizeof(GpuCullingParams),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "Culling_ParamsBuffer"
+    });
+    m_cullingParamsBuffer = std::move(cpBufRes.value());
+
+    auto coBufRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = rhi::k_MaxFramesInFlight * 64,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memoryType = rhi::BufferMemoryType::Readback,
+        .debugName = "Culling_OutputsBuffer"
+    });
+    m_cullingOutputBuffer = std::move(coBufRes.value());
+
     // 6. Initialize Dear ImGui UI Layer
     ui::UiCreateInfo uiInfo{
         .window = m_window,
@@ -345,6 +378,15 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     if (!beginResult.has_value()) {
         VPX_LOG_ERROR(Render, "BeginFrame failed: {}", rhi::FrameErrorToString(beginResult.error()));
         return std::unexpected(RendererError::FrameBeginFailed);
+    }
+
+    // Query the active frame slot (0 or 1 for k_MaxFramesInFlight = 2)
+    uint32_t currentFrameIndex = m_frameManager->GetCurrentFrameIndex();
+
+    // CPU readback of previous frame's counter (guaranteed finished via timeline semaphore)
+    const auto* mappedOutputs = reinterpret_cast<const uint32_t*>(m_cullingOutputBuffer->GetMappedData());
+    if (mappedOutputs) {
+        m_visibleMeshlets = mappedOutputs[(currentFrameIndex * 64) / sizeof(uint32_t)];
     }
 
     auto& currentFrame = m_frameManager->GetCurrentFrame();
@@ -397,12 +439,26 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .requestReset = false
     };
 
+    // Prepare Culling Telemetry & Controls
+    ui::CullingDiagnosticsInfo cullingInfo{
+        .totalMeshlets = m_totalMeshlets,
+        .visibleMeshlets = m_visibleMeshlets,
+        .enableFrustum = m_enableFrustumCulling,
+        .enableCone = m_enableConeCulling,
+        .freezeCullingView = m_freezeCullingView
+    };
+
     // Begin UI Frame & Draw Diagnostics
     m_imguiLayer->BeginFrame();
     const auto& gpuInfo = m_context->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo);
+    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo);
     m_imguiLayer->EndFrame();
+
+    // Apply User Culling Changes back to Renderer
+    m_enableFrustumCulling = cullingInfo.enableFrustum;
+    m_enableConeCulling = cullingInfo.enableCone;
+    m_freezeCullingView = cullingInfo.freezeCullingView;
 
     // Apply User Changes back to Camera
     CameraMode selectedMode = (camInfo.mode == 0) ? CameraMode::Orbit : CameraMode::Fly;
@@ -496,6 +552,55 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .pDepthAttachment = &depthAttachment
     };
 
+    // Extract Frustum Planes on CPU (once per frame)
+    glm::mat4 vp = m_camera.GetViewProjectionMatrix();
+    glm::vec4 row0 = glm::vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+    glm::vec4 row1 = glm::vec4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+    glm::vec4 row2 = glm::vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+    glm::vec4 row3 = glm::vec4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+
+    GpuCullingParams currentParams{};
+    currentParams.frustumPlanes[0] = row3 + row0; // Left:   w + x >= 0
+    currentParams.frustumPlanes[1] = row3 - row0; // Right:  w - x >= 0
+    currentParams.frustumPlanes[2] = row3 + row1; // Bottom: w + y >= 0
+    currentParams.frustumPlanes[3] = row3 - row1; // Top:    w - y >= 0
+    currentParams.frustumPlanes[4] = row2;        // Near:   z >= 0
+    currentParams.frustumPlanes[5] = row3 - row2; // Far:    w - z >= 0
+    for (int i = 0; i < 6; ++i) {
+        float len = glm::length(glm::vec3(currentParams.frustumPlanes[i]));
+        currentParams.frustumPlanes[i] /= (len > 0.0f) ? len : 1.0f;
+    }
+    currentParams.cameraPos = glm::vec4(m_camera.GetPosition(), 1.0f);
+
+    // Freeze Frustum handing
+    if (!m_freezeCullingView) {
+        m_frozenCullingParams = currentParams;
+    }
+
+    // Upload culling params to current frame slot
+    size_t paramsOffset = currentFrameIndex * sizeof(GpuCullingParams);
+    m_cullingParamsBuffer->Upload(&m_frozenCullingParams, sizeof(GpuCullingParams), paramsOffset);
+
+    // Clear GPU atomic counter for current frame slot
+    size_t outputOffset = currentFrameIndex * 64;
+    vkCmdFillBuffer(cmd, m_cullingOutputBuffer->GetHandle(), outputOffset, sizeof(uint32_t), 0);
+
+    // Synchronization2 Barrier (TRANSFER_WRITE | HOST_WRITE -> TASK_SHADER SHADER_STORAGE_READ | SHADER_STORAGE_WRITE)
+    VkMemoryBarrier2 cullingBarrier{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+        .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_HOST_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT,
+        .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+    };
+    VkDependencyInfo cullingDependency{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &cullingBarrier
+    };
+    vkCmdPipelineBarrier2(cmd, &cullingDependency);
+
+
     vkCmdBeginRendering(cmd, &renderingInfo);
     {
         VPX_GPU_PROFILE_ZONE(m_tracyGpuCtx, cmd, "Meshlet Triangle Rasterization")
@@ -526,6 +631,14 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         // Compute MVP directly from our interactive Camera
         glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
 
+        uint32_t cullingFlags = 0;
+        if (m_enableFrustumCulling) cullingFlags |= (1u << 0);
+        if (m_enableConeCulling)    cullingFlags |= (1u << 1);
+        if (m_freezeCullingView)        cullingFlags |= (1u << 2);
+
+        VkDeviceAddress paramsAddress = m_cullingParamsBuffer->GetDeviceAddress() + paramsOffset;
+        VkDeviceAddress outputAddress = m_cullingOutputBuffer->GetDeviceAddress() + outputOffset;
+
         // 3. Push 208-byte Constants (Matrices + BDA Pointers + Metadata)
         MeshletPushConstants pushConstants{
             .modelViewProjection = mvp,
@@ -535,24 +648,28 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
             .meshletVerticesAddress = m_meshletVerticesBuffer->GetDeviceAddress(),
             .meshletTrianglesAddress = m_meshletTrianglesBuffer->GetDeviceAddress(),
             .meshletBoundsAddress = m_meshletBoundsBuffer->GetDeviceAddress(),
+            .cullingParamsAddress = paramsAddress,
+            .cullingOutputAddress = outputAddress,
+            .time = m_totalTime,
             .totalMeshlets = m_totalMeshlets,
             .instanceID = 0,
             .materialID = 0,
-            .time = m_totalTime,
-            .padding = {0, 0, 0, 0, 0, 0}
+            .cullingFlags = cullingFlags,
+            ._pad = 0
         };
 
         vkCmdPushConstants(
             cmd,
             m_meshPipeline->GetLayout(),
-            VK_SHADER_STAGE_MESH_BIT_EXT,
+            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT,
             0,
             sizeof(pushConstants),
             &pushConstants
         );
 
-        // 4. Issue Mesh Task Draw Command (1 Meshlet workgroup generates our RGB triangle)
-        vkCmdDrawMeshTasksEXT(cmd, m_totalMeshlets, 1, 1);
+        // 4. Dispatch Task Workgroups (Each workgroup processes 32 meshlets in 1 warp)
+        uint32_t taskGroupCount = (m_totalMeshlets + 31) / 32;
+        vkCmdDrawMeshTasksEXT(cmd, taskGroupCount, 1, 1);
 
         // 5. Render ImGui UI
         m_imguiLayer->Render(cmd);
@@ -633,7 +750,10 @@ void Renderer::Shutdown() noexcept {
     m_meshletVerticesBuffer.reset();
     m_meshletTrianglesBuffer.reset();
     m_meshletBoundsBuffer.reset();
+    m_cullingParamsBuffer.reset();
+    m_cullingOutputBuffer.reset();
     m_totalMeshlets = 0;
+    m_visibleMeshlets = 0;
 
     // 4. Destroy Graphics Pipeline (frees VkPipeline and VkPipelineLayout)
     m_meshPipeline.reset();

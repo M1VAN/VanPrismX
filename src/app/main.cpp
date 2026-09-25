@@ -1,6 +1,7 @@
 #include "renderer/renderer.h"
 #include "core/platform/window.h"
 #include "core/logging.h"
+#include "core/platform/path.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -9,6 +10,11 @@
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
+
+    // Establish Canonical Project Root & Working Directory
+    const auto projectRoot = ::vpx::core::platform::FindProjectRoot();
+    std::error_code ec;
+    std::filesystem::current_path(projectRoot, ec);
 
     // 1. Initialize Logging Sybsystem First
     ::vpx::core::InitLogging("vanprismx.log");

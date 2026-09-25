@@ -40,29 +40,57 @@ struct RendererCreateInfo {
     bool enableValidationLayers = true;
 };
 
+// 112 bytes: CPU-written, GPU Read-Only
+struct alignas(16) GpuCullingParams {
+    glm::vec4 frustumPlanes[6]; // 96 bytes
+    glm::vec4 cameraPos;        // 16 bytes
+};
+static_assert(sizeof(GpuCullingParams) == 112, "GpuCullingParams must be exactly 112 bytes");
+static_assert(offsetof(GpuCullingParams, frustumPlanes) == 0);
+static_assert(offsetof(GpuCullingParams, cameraPos) == 96);
+
+// Target for atomic increments (and future indirect draw commands)
+struct alignas(4) GpuCullingOutputs {
+    uint32_t visibleMeshlets = 0; // 4 bytes
+};
+static_assert(sizeof(GpuCullingOutputs) == 4, "GpuCullingOutputs must be exactly 4 bytes");
+
 // 208-byte GPU PushConstant Block (16-byte aligned)
 struct alignas(16) MeshletPushConstants {
     // 1. Matrices (128 bytes)
     glm::mat4 modelViewProjection; // 64 bytes (Clip space)
     glm::mat4 modelMatrix;         // 64 bytes (World space)
 
-    // 2. 64-bit BDA Pointers (40 bytes)
-    uint64_t vertexBufferAddress;    // 8 bytes (MeshVertex[])
-    uint64_t meshletBufferAddress;   // 8 bytes (Meshlet[])
-    uint64_t meshletVerticesAddress; // 8 bytes (uint32_t[] indirection)
+    // 2. 64-bit BDA Pointers (56 bytes)
+    uint64_t vertexBufferAddress;     // 8 bytes (MeshVertex[])
+    uint64_t meshletBufferAddress;    // 8 bytes (Meshlet[])
+    uint64_t meshletVerticesAddress;  // 8 bytes (uint32_t[] indirection)
     uint64_t meshletTrianglesAddress; // 8 bytes (uint8_t[] micro-indices)
-    uint64_t meshletBoundsAddress;   // 8 bytes (MeshletBounds[] for Task Shader culling)
+    uint64_t meshletBoundsAddress;    // 8 bytes (MeshletBounds[] for Task Shader culling)
+    uint64_t cullingParamsAddress;    // 8 bytes
+    uint64_t cullingOutputAddress;    // 8 bytes
 
-    // 3. Scene & Culling Metadata (16 bytes)
-    uint32_t totalMeshlets; // 4 bytes
-    uint32_t instanceID;    // 4 bytes
-    uint32_t materialID;    // 4 bytes
-    float time;             // 4 bytes (animated shaders / debug)
-
-    // 4. Padding to 16-byte alignment (24 bytes)
-    uint32_t padding[6]; // 24 bytes
+    // 3. Scene & Culling Metadata (24 bytes)
+    float time;               // 4 bytes (animated shaders / debug)
+    uint32_t totalMeshlets;   // 4 bytes
+    uint32_t instanceID;      // 4 bytes
+    uint32_t materialID;      // 4 bytes
+    uint32_t cullingFlags;  // 4 bytes (offset 200: Bit 0 = Frustum, Bit 1 = Cone, Bit 2 = Freeze)
+    uint32_t _pad;          // 4 bytes (offset 204: rounds to 16B boundary)
 };
 static_assert(sizeof(MeshletPushConstants) == 208, "MeshletPushConstants must be 208 bytes");
+static_assert(offsetof(MeshletPushConstants, modelViewProjection) == 0);
+static_assert(offsetof(MeshletPushConstants, modelMatrix) == 64);
+static_assert(offsetof(MeshletPushConstants, vertexBufferAddress) == 128);
+static_assert(offsetof(MeshletPushConstants, cullingParamsAddress) == 168);
+static_assert(offsetof(MeshletPushConstants, cullingOutputAddress) == 176);
+static_assert(offsetof(MeshletPushConstants, time) == 184);
+static_assert(offsetof(MeshletPushConstants, totalMeshlets) == 188);
+static_assert(offsetof(MeshletPushConstants, instanceID) == 192);
+static_assert(offsetof(MeshletPushConstants, materialID) == 196);
+static_assert(offsetof(MeshletPushConstants, cullingFlags) == 200);
+static_assert(offsetof(MeshletPushConstants, _pad) == 204);
+
 
 class Renderer final {
 private:
@@ -137,6 +165,15 @@ private:
     std::unique_ptr<rhi::Buffer> m_meshletTrianglesBuffer;
     std::unique_ptr<rhi::Buffer> m_meshletBoundsBuffer;
     uint32_t m_totalMeshlets = 0;
+
+    // GPU Culling Buffers & Telemetry
+    std::unique_ptr<rhi::Buffer> m_cullingParamsBuffer;
+    std::unique_ptr<rhi::Buffer> m_cullingOutputBuffer;
+    bool m_enableFrustumCulling = true;
+    bool m_enableConeCulling = true;
+    bool m_freezeCullingView = false;
+    GpuCullingParams m_frozenCullingParams{};
+    uint32_t m_visibleMeshlets = 0;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;

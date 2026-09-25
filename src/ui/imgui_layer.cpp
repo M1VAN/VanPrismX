@@ -237,7 +237,7 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
     }
 }
 
-void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo) noexcept {
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo) noexcept {
     (void)frameTimeMs;
     (void)fps;
 
@@ -258,6 +258,32 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
         ImGui::Separator();
         ImGui::Text("Frame Time: %.2f ms", smoothedMs);
         ImGui::Text("FPS: %.1f", smoothedFps);
+
+        // GPU Meshlet Culling Section
+        if (cullingInfo) {
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "GPU Meshlet Culling");
+
+        uint32_t total = cullingInfo->totalMeshlets;
+        uint32_t visible = cullingInfo->visibleMeshlets;
+        uint32_t culled = (total >= visible) ? (total - visible) : 0;
+        float cullPercent = (total > 0) ? (static_cast<float>(culled) / static_cast<float>(total) * 100.0f) : 0.0f;
+        float visibleRatio = (total > 0) ? (static_cast<float>(visible) / static_cast<float>(total)) : 0.0f;
+
+        ImGui::Text("Total Meshlets:    %u", total);
+        ImGui::Text("Passed (Rendered): %u", visible);
+        ImGui::Text("Culled:            %u (%.1f%%)", culled, cullPercent);
+
+        char overlay[32];
+        snprintf(overlay, sizeof(overlay), "%.1f%% visible", visibleRatio * 100.0f);
+        ImGui::ProgressBar(visibleRatio, ImVec2(-1.0f, 0.0f), overlay);
+
+        ImGui::Spacing();
+        ImGui::Checkbox("Enable Frustum Culling", &cullingInfo->enableFrustum);
+        ImGui::Checkbox("Enable Cone Backface Culling", &cullingInfo->enableCone);
+        ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo->freezeCullingView);
+        }
+
 
         // Camera Controls Section inside Diagnostics
         if (cameraInfo) {
