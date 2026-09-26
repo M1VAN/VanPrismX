@@ -194,7 +194,8 @@ void Camera::UpdateAnglesFromVectors() noexcept {
 
 void Camera::UpdateMatrices() noexcept {
     m_viewMatrix = glm::lookAt(m_position, m_position + m_forward, m_up);
-    m_projectionMatrix = glm::perspectiveRH_ZO(glm::radians(m_fovDegrees), m_aspect, m_nearPlane, m_farPlane);
+    // Reverse-Z: near plane maps to 1.0, far plane to 0.0
+    m_projectionMatrix = glm::perspectiveRH_ZO(glm::radians(m_fovDegrees), m_aspect, m_farPlane, m_nearPlane);
     m_projectionMatrix[1][1] *= -1.0f; // Invert Y for Vulkan
 
     m_viewProjectionMatrix = m_projectionMatrix * m_viewMatrix;

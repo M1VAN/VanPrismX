@@ -43,6 +43,7 @@ struct PipelineCreateInfo {
     VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL;
     bool depthTest = false;
     bool depthWrite = false;
+    VkCompareOp depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL; // Reverse-Z
 
     // Push Constants (up to 128 bytes)
     uint32_t pushConstantSize = 0;

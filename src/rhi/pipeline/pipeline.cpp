@@ -203,7 +203,7 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = info.depthTest ? VK_TRUE : VK_FALSE,
         .depthWriteEnable = info.depthWrite ? VK_TRUE : VK_FALSE,
-        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL
+        .depthCompareOp = info.depthCompareOp
     };
 
     // 8. Color Blend State

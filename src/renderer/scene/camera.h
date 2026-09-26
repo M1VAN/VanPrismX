@@ -22,7 +22,7 @@ struct CameraCreateInfo {
     glm::vec3 target{ 0.0f, 0.0f, 0.0f };
     float fovDegrees = 45.0f;
     float nearPlane = 0.1f;
-    float farPlane = 100.0f;
+    float farPlane = 10000.0f;
     float aspect = 16.0f / 9.0f;
     float moveSpeed = 4.0f;
     float mouseSensitivity = 0.15f;
@@ -98,7 +98,7 @@ private:
     float m_fovDegrees = 45.0f;
     float m_aspect = 16.0f / 9.0f;
     float m_nearPlane = 0.1f;
-    float m_farPlane = 100.0f;
+    float m_farPlane = 10000.0f;
 
     // Speeds & Sensitivities
     float m_moveSpeed = 4.0f;

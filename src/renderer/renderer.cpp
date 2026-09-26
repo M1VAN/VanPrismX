@@ -176,6 +176,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .polygonMode = VK_POLYGON_MODE_FILL,
         .depthTest = true, // 3D Depth test
         .depthWrite = true, // 3D Depth write
+        .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL, // Reverse-Z
         .pushConstantSize = sizeof(MeshletPushConstants), // 208 bytes
         .pushConstantStages = VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
     };
@@ -537,7 +538,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .clearValue = {
             .depthStencil = {
-                .depth = 1.0f,
+                .depth = 0.0f,
                 .stencil = 0
             }
         }
@@ -564,8 +565,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     currentParams.frustumPlanes[1] = row3 - row0; // Right:  w - x >= 0
     currentParams.frustumPlanes[2] = row3 + row1; // Bottom: w + y >= 0
     currentParams.frustumPlanes[3] = row3 - row1; // Top:    w - y >= 0
-    currentParams.frustumPlanes[4] = row2;        // Near:   z >= 0
-    currentParams.frustumPlanes[5] = row3 - row2; // Far:    w - z >= 0
+    currentParams.frustumPlanes[4] = row3 - row2; // Near:   w - z >= 0 (Reverse-Z)
+    currentParams.frustumPlanes[5] = row2;        // Far:    z >= 0     (Reverse-Z)
     for (int i = 0; i < 6; ++i) {
         float len = glm::length(glm::vec3(currentParams.frustumPlanes[i]));
         currentParams.frustumPlanes[i] /= (len > 0.0f) ? len : 1.0f;
@@ -634,7 +635,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         uint32_t cullingFlags = 0;
         if (m_enableFrustumCulling) cullingFlags |= (1u << 0);
         if (m_enableConeCulling)    cullingFlags |= (1u << 1);
-        if (m_freezeCullingView)        cullingFlags |= (1u << 2);
+        if (m_freezeCullingView)    cullingFlags |= (1u << 2);
 
         VkDeviceAddress paramsAddress = m_cullingParamsBuffer->GetDeviceAddress() + paramsOffset;
         VkDeviceAddress outputAddress = m_cullingOutputBuffer->GetDeviceAddress() + outputOffset;

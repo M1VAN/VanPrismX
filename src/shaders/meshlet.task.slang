@@ -59,10 +59,10 @@ void ExtractFrustumPlanes(float4x4 m, out float4 planes[6]) {
     planes[2] = m[3] + m[1];
     // Top:    w - y >= 0
     planes[3] = m[3] - m[1];
-    // Near:   z >= 0 (Vulkan [0, 1] depth)
-    planes[4] = m[2];
-    // Far:    w - z >= 0
-    planes[5] = m[3] - m[2];
+    // Near:   w - z >= 0 (Reverse-Z [1, 0] depth)
+    planes[4] = m[3] - m[2];
+    // Far:    z >= 0     (Reverse-Z [1, 0] depth)
+    planes[5] = m[2];
 
     // Normalize planes
     for (int i = 0; i < 6; ++i) {
