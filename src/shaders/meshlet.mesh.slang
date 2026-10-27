@@ -29,7 +29,7 @@ struct MeshletPushConstants {
     uint64_t cullingParamsAddress;
     uint64_t cullingOutputAddress;
 
-    // 3. Scene & Culling Metadata (28 bytes)
+    // 3. Scene & Culling Metadata (24 bytes)
     float time;
     uint  totalMeshlets;
     uint  instanceID;
@@ -38,41 +38,33 @@ struct MeshletPushConstants {
     uint  _pad;
 };
 
-[[vk::push_constant]] MeshletPushConstants pushConstants;
+[[vk::push_constant]]
+MeshletPushConstants pushConstants;
 
+// Position-only VertexOutput enables hardware fast-path
 struct VertexOutput {
     float4 position : SV_Position;
-    float3 normal   : NORMAL;
-    float2 uv       : TEXCOORD0;
-    float3 color    : COLOR0;
+    nointerpolation uint meshletID : TEXCOORD0;
 };
 
-// Distinct pseudo-random color per meshlet index for visual cluster debugging
-float3 GetMeshletDebugColor(uint id) {
-    uint hash = id * 747796405u + 2891336453u;
-    hash = ((hash >> ((hash >> 28u) + 4u)) ^ hash) * 277803737u;
-    hash = (hash >> 22u) ^ hash;
-    return float3(
-        float((hash >> 0) & 0xFF) / 255.0,
-        float((hash >> 8) & 0xFF) / 255.0,
-        float((hash >> 16) & 0xFF) / 255.0
-    );
-}
+// Both IDs stored per-primitive (no per-vertex duplication in ISBE)
+struct PrimitiveOutput {
+    uint primitiveID : SV_PrimitiveID;
+};
 
 [outputtopology("triangle")]
 [numthreads(32, 1, 1)] // 1 Warp per Meshlet
 [shader("mesh")]
 void main(
-    in uint groupID: SV_GroupID,
-    in uint threadID: SV_GroupThreadID,
-    in payload TaskPayload payload, // Receives compacted visible meshlet IDs from Task Shader
+    in uint groupID  : SV_GroupID,
+    in uint threadID : SV_GroupThreadID,
+    in payload TaskPayload payload,
     out vertices VertexOutput vertices[64],
-    out indices uint3 triangles[126]
+    out indices uint3 triangles[126],
+    out primitives PrimitiveOutput primitives[126]
 ) {
-    //if (groupID >= pushConstants.totalMeshlets) return;
-    uint meshletID = payload.meshletIndices[groupID];
-
-    // 1. Fetch Meshlet Descriptor via BDA
+    // 1. Fetch Meshlet Descriptor into Uniform Registers (UDP)
+    uint meshletID = WaveReadLaneFirst(payload.meshletIndices[groupID]);
     Meshlet* meshlets = (Meshlet*)pushConstants.meshletBufferAddress;
     Meshlet meshlet = meshlets[meshletID];
 
@@ -80,29 +72,58 @@ void main(
 
     MeshVertex* globalVertices = (MeshVertex*)pushConstants.vertexBufferAddress;
     uint* meshletVertices = (uint*)pushConstants.meshletVerticesAddress;
-    uint8_t* meshletTriangles = (uint8_t*)pushConstants.meshletTrianglesAddress;
+    uint* triWords = (uint*)pushConstants.meshletTrianglesAddress;
 
-    float3 clusterColor = GetMeshletDebugColor(meshletID);
-
-    // 2. Parallel Vertex Transformation (32 threads process up to 64 vertices)
-    for (uint i = threadID; i < meshlet.vertexCount; i += 32) {
-        uint globalIndex = meshletVertices[meshlet.vertexOffset + i];
-        MeshVertex v = globalVertices[globalIndex];
-
-        vertices[i].position = mul(pushConstants.modelViewProjection, float4(v.position, 1.0));
-        float3 worldNormal = mul((float3x3)pushConstants.modelMatrix, v.normal);
-        vertices[i].normal = normalize(worldNormal);
-        vertices[i].uv = v.uv;
-        vertices[i].color = clusterColor; // Visual debug color
+    // 2. Unrolled Vertex Loop (2 iterations -> static immediate ISBE.W offsets)
+    [unroll]
+    for (uint vIter = 0u; vIter < 2u; ++vIter) {
+        uint vIdx = threadID + (vIter * 32u);
+        if (vIdx < meshlet.vertexCount) {
+            uint globalIndex = meshletVertices[meshlet.vertexOffset + vIdx];
+            // Dereference ONLY .position (12B)
+            float3 pos = globalVertices[globalIndex].position;
+            vertices[vIdx].position = mul(pushConstants.modelViewProjection, float4(pos, 1.0));
+            vertices[vIdx].meshletID = meshletID;
+        }
     }
 
-    // 3. Parallel Primitive Index Assembly (32 threads process up to 126 triangles)
-    for (uint i = threadID; i < meshlet.triangleCount; i += 32) {
-        uint triOffset = meshlet.triangleOffset + i * 3;
-        uint i0 = uint(meshletTriangles[triOffset + 0]);
-        uint i1 = uint(meshletTriangles[triOffset + 1]);
-        uint i2 = uint(meshletTriangles[triOffset + 2]);
+    // 3. Unrolled Triangle Loop with Coalesced 32-Bit Warp Load + SHFL.IDX
+    [unroll]
+    for (uint tIter = 0u; tIter < 4u; ++tIter) {
+        uint batchTriStart = tIter * 32u;
+        // Warp-uniform early exit when meshlet has fewer than 32/64/96 triangles
+        if (batchTriStart >= meshlet.triangleCount) {
+            break;
+        }
 
-        triangles[i] = uint3(i0, i1, i2);
+        uint batchByteOffset = meshlet.triangleOffset + (batchTriStart * 3u);
+        uint baseWordIdx = batchByteOffset >> 2u;
+        uint baseByteRem = batchByteOffset & 3u;
+
+        // Exact number of 32-bit words spanned by valid triangles in this batch (max 25)
+        uint remainingTris = min(32u, meshlet.triangleCount - batchTriStart);
+        uint validWords = (baseByteRem + (remainingTris * 3u) + 3u) >> 2u;
+
+        // Single coalesced LDG.E.U32 across active lanes (prevents OOB reads on final meshlet)
+        uint loadedWord = (threadID < validWords) ? triWords[baseWordIdx + threadID] : 0u;
+
+        // Reconstruct 3-byte triangle per lane via register shuffle (WaveReadLaneAt -> SHFL.IDX)
+        uint localByte = baseByteRem + (threadID * 3u);
+        uint wordLane  = localByte >> 2u;
+        uint byteShift = (localByte & 3u) << 3u;
+
+        uint wLo = WaveReadLaneAt(loadedWord, wordLane);
+        uint wHi = WaveReadLaneAt(loadedWord, wordLane + 1u);
+        uint packedTri = (byteShift == 0u) ? wLo : ((wLo >> byteShift) | (wHi << (32u - byteShift)));
+
+        uint triIdx = batchTriStart + threadID;
+        if (triIdx < meshlet.triangleCount) {
+            triangles[triIdx] = uint3(
+                packedTri & 0xFFu,
+                (packedTri >> 8u) & 0xFFu,
+                (packedTri >> 16u) & 0xFFu
+            );
+            primitives[triIdx].primitiveID = triIdx;
+        }
     }
 }

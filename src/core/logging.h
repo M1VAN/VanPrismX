@@ -68,28 +68,22 @@ void ShutdownLogging();
 void RegisterSink(std::unique_ptr<ILogSink> sink);
 
 void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t line, std::string_view formattedMsg);
-} // End of namespace vpx::core
-
-// 1. Overload for simple strings without format arguments (Fast path, no std::format_to_n)
-//inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory category,
-//                const char* file, uint32_t line,
-//                std::string_view message) {
-//    ::vpx::core::PushLogRaw(level, category, file, line, message);
-//}
 
 // Helper wrapper for macro expansion
 template <typename... Args>
-inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory category,
+inline void LogHelper(LogLevel level, LogCategory category,
                 const char* file, uint32_t line,
                 std::format_string<Args...> fmt, Args&&... args) { //or std::format_string<std::remove_cvref_t<Args>...> fmt, Args&&... args) {
-    char buffer[::vpx::core::k_MaxLogMessageSize];
+    char buffer[k_MaxLogMessageSize];
     auto result = std::format_to_n(buffer, sizeof(buffer) - 1, fmt, std::forward<Args>(args)...);
 
     // Prevents result.size exeed buffer size(504 bytes)
     size_t lengthWritten = std::min(static_cast<size_t>(result.size), sizeof(buffer) - 1);
     buffer[lengthWritten] = '\0';
-    ::vpx::core::PushLogRaw(level, category, file, line, std::string_view(buffer, lengthWritten));
+    PushLogRaw(level, category, file, line, std::string_view(buffer, lengthWritten));
 }
+
+} // End of namespace vpx::core
 
 // Logging Macros with do {...} while(0) for safety against if else break & Debug/Release Guard
 
@@ -101,12 +95,12 @@ inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory cate
     // In Debug mode, TRACE and DEBUG perform active logging
     #define VPX_LOG_TRACE(category, fmtStr, ...) \
         do { \
-            ::LogHelper(::vpx::core::LogLevel::Trace, ::vpx::core::LogCategory::category, \
+            ::vpx::core::LogHelper(::vpx::core::LogLevel::Trace, ::vpx::core::LogCategory::category, \
                         __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
         } while (0)
     #define VPX_LOG_DEBUG(category, fmtStr, ...) \
         do { \
-            ::LogHelper(::vpx::core::LogLevel::Debug, ::vpx::core::LogCategory::category, \
+            ::vpx::core::LogHelper(::vpx::core::LogLevel::Debug, ::vpx::core::LogCategory::category, \
                         __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
         } while (0)
 #endif
@@ -114,24 +108,24 @@ inline void LogHelper(::vpx::core::LogLevel level, ::vpx::core::LogCategory cate
 // INFO, WARN, ERROR, FATAL are always active in both Debug & Release
 #define VPX_LOG_INFO(category, fmtStr, ...) \
     do { \
-        ::LogHelper(::vpx::core::LogLevel::Info, ::vpx::core::LogCategory::category, \
+        ::vpx::core::LogHelper(::vpx::core::LogLevel::Info, ::vpx::core::LogCategory::category, \
                     __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
     } while (0)
 
 #define VPX_LOG_WARN(category, fmtStr, ...) \
     do { \
-        ::LogHelper(::vpx::core::LogLevel::Warn, ::vpx::core::LogCategory::category, \
+        ::vpx::core::LogHelper(::vpx::core::LogLevel::Warn, ::vpx::core::LogCategory::category, \
                     __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
     } while (0)
 
 #define VPX_LOG_ERROR(category, fmtStr, ...) \
     do { \
-        ::LogHelper(::vpx::core::LogLevel::Error, ::vpx::core::LogCategory::category, \
+        ::vpx::core::LogHelper(::vpx::core::LogLevel::Error, ::vpx::core::LogCategory::category, \
                     __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
     } while (0)
 
 #define VPX_LOG_FATAL(category, fmtStr, ...) \
     do { \
-        ::LogHelper(::vpx::core::LogLevel::Fatal, ::vpx::core::LogCategory::category, \
+        ::vpx::core::LogHelper(::vpx::core::LogLevel::Fatal, ::vpx::core::LogCategory::category, \
                     __FILE__, __LINE__, fmtStr __VA_OPT__(,) __VA_ARGS__); \
     } while (0)

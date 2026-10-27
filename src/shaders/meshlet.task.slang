@@ -49,39 +49,18 @@ groupshared TaskPayload s_payload;
 groupshared float4 s_planes[6]; // Shared frustum planes
 groupshared float3 s_cullingCameraPos; // Cached culling camera position
 
-// 1. Extract 6 Frustum Planes from ModelViewProjection Matrix
-void ExtractFrustumPlanes(float4x4 m, out float4 planes[6]) {
-    // Left:   w + x >= 0
-    planes[0] = m[3] + m[0];
-    // Right:  w - x >= 0
-    planes[1] = m[3] - m[0];
-    // Bottom: w + y >= 0
-    planes[2] = m[3] + m[1];
-    // Top:    w - y >= 0
-    planes[3] = m[3] - m[1];
-    // Near:   w - z >= 0 (Reverse-Z [1, 0] depth)
-    planes[4] = m[3] - m[2];
-    // Far:    z >= 0     (Reverse-Z [1, 0] depth)
-    planes[5] = m[2];
-
-    // Normalize planes
+// Frustum Culling (Bounding Sphere vs 6 Frustum Planes)
+bool IsFrustumVisible(float3 center, float radius) {
+    [unroll]
     for (int i = 0; i < 6; ++i) {
-        float len = length(planes[i].xyz);
-        planes[i] /= (len > 0.0) ? len : 1.0;
-    }
-}
-
-// 2. Frustum Culling (Bounding Sphere vs 6 Frustum Planes)
-bool IsFrustumVisible(float3 center, float radius, float4 planes[6]) {
-    for (int i = 0; i < 6; ++i) {
-        if (dot(planes[i].xyz, center) + planes[i].w < -radius) {
+        if (dot(s_planes[i].xyz, center) + s_planes[i].w < -radius) {
             return false; // Enture sphere is outside this plane
         }
     }
     return true;
 }
 
-// 3. Singularity-free Cone Culling (Sphere Center & Radius formula)
+// Singularity-free Cone Culling (Sphere Center & Radius formula)
 bool IsConeVisible(float3 center, float radius, float3 coneAxis, float coneCutoff, float3 cameraPos) {
     if (coneCutoff >= 1.0) return true; // Cone covers hemisphere or more, cannot cull
     float3 diff = center - cameraPos;
@@ -119,7 +98,7 @@ void main(
         if ((pushConstants.cullingFlags & 1u) != 0) {
             float4 planes[6];
             for (int i = 0; i < 6; ++i) planes[i] = s_planes[i];
-            frustumVisible = IsFrustumVisible(b.center, b.radius, planes);
+            frustumVisible = IsFrustumVisible(b.center, b.radius);
         }
 
         // 4. Backface Cone Culling in world space
@@ -144,6 +123,9 @@ void main(
     if (isVisible) {
         s_payload.meshletIndices[localIndex] = meshletID;
     }
+
+    // Fences workgroup memory so all visible meshlet IDs are committed before dispatch
+    GroupMemoryBarrierWithGroupSync();
 
     // Thread 0 accumulates visible count for live telemetry
     if (groupThreadID == 0 && pushConstants.cullingOutputAddress != 0 && visibleCount > 0) {

@@ -10,6 +10,7 @@ namespace vpx::renderer {
 std::string_view RendererErrorToString(RendererError error) noexcept {
     switch (error) {
         case RendererError::InvalidWindow: return "Invalid Window Pointer Provided";
+        case RendererError::InitializationFailed: return "Renderer Initialization Failed";
         case RendererError::ContextCreationFailed: return "Vulkan Context Creation Failed";
         case RendererError::SwapchainCreationFailed: return "Vulkan Swapchain Creation Failed";
         case RendererError::FrameManagerCreationFailed: return "FrameManager Creation Failed";
@@ -28,17 +29,17 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_context(std::move(other.m_context))
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
-    , m_meshPipeline(std::move(other.m_meshPipeline))
+    , m_visibilityPass(std::move(other.m_visibilityPass))
+    , m_resolvePass(std::move(other.m_resolvePass))
+    , m_blitPass(std::move(other.m_blitPass))
+    , m_uiPass(std::move(other.m_uiPass))
     , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
-    , m_vertexBuffer(std::move(other.m_vertexBuffer))
-    , m_meshletBuffer(std::move(other.m_meshletBuffer))
-    , m_meshletVerticesBuffer(std::move(other.m_meshletVerticesBuffer))
-    , m_meshletTrianglesBuffer(std::move(other.m_meshletTrianglesBuffer))
-    , m_meshletBoundsBuffer(std::move(other.m_meshletBoundsBuffer))
+    , m_model(std::move(other.m_model))
     , m_cullingParamsBuffer(std::move(other.m_cullingParamsBuffer))
     , m_cullingOutputBuffer(std::move(other.m_cullingOutputBuffer))
-    , m_totalMeshlets(other.m_totalMeshlets)
+    , m_visibilityBuffer(std::move(other.m_visibilityBuffer))
+    , m_hdrSceneColor(std::move(other.m_hdrSceneColor))
     , m_enableFrustumCulling(other.m_enableFrustumCulling)
     , m_enableConeCulling(other.m_enableConeCulling)
     , m_freezeCullingView(other.m_freezeCullingView)
@@ -53,7 +54,6 @@ Renderer::Renderer(Renderer&& other) noexcept
     other.m_window = nullptr;
     other.m_tracyGpuCtx = nullptr;
     other.m_resized = false;
-    other.m_totalMeshlets = 0;
     other.m_visibleMeshlets = 0;
     other.m_freezeCullingView = false;
     other.m_totalTime = 0.0f;
@@ -67,18 +67,18 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_context = std::move(other.m_context);
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
-        m_meshPipeline = std::move(other.m_meshPipeline);
+        m_visibilityPass = std::move(other.m_visibilityPass);
+        m_resolvePass = std::move(other.m_resolvePass);
+        m_blitPass = std::move(other.m_blitPass);
+        m_uiPass = std::move(other.m_uiPass);
         m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
 
-        m_vertexBuffer = std::move(other.m_vertexBuffer);
-        m_meshletBuffer = std::move(other.m_meshletBuffer);
-        m_meshletVerticesBuffer = std::move(other.m_meshletVerticesBuffer);
-        m_meshletTrianglesBuffer = std::move(other.m_meshletTrianglesBuffer);
-        m_meshletBoundsBuffer = std::move(other.m_meshletBoundsBuffer);
+        m_model = std::move(other.m_model);
         m_cullingParamsBuffer = std::move(other.m_cullingParamsBuffer);
         m_cullingOutputBuffer = std::move(other.m_cullingOutputBuffer);
-        m_totalMeshlets = other.m_totalMeshlets;
+        m_visibilityBuffer = std::move(other.m_visibilityBuffer);
+        m_hdrSceneColor = std::move(other.m_hdrSceneColor);
         m_enableFrustumCulling = other.m_enableFrustumCulling;
         m_enableConeCulling = other.m_enableConeCulling;
         m_freezeCullingView = other.m_freezeCullingView;
@@ -94,12 +94,58 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         other.m_window = nullptr;
         other.m_tracyGpuCtx = nullptr;
         other.m_resized = false;
-        other.m_totalMeshlets = 0;
         other.m_visibleMeshlets = 0;
         other.m_freezeCullingView = false;
         other.m_totalTime = 0.0f;
     }
     return *this;
+}
+
+void Renderer::Shutdown() noexcept {
+    // 1. Wait for GPU to finish all in-flight rendering work first
+    if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(m_context->GetDevice());
+    }
+
+    // 2. Destroy Tracy GPU Profiler Context (frees Vulkan query pools)
+    if (m_tracyGpuCtx != nullptr) {
+        rhi::DestroyGpuProfilerContext(m_tracyGpuCtx);
+        m_tracyGpuCtx = nullptr;
+    }
+
+    // 3. Destroy all GPU Meshlet BDA Buffers (Must happen while VMA allocator is alive)
+    m_model.reset();
+    m_cullingParamsBuffer.reset();
+    m_cullingOutputBuffer.reset();
+    m_visibilityBuffer.reset();
+    m_hdrSceneColor.reset();
+    m_visibleMeshlets = 0;
+
+    // 4. Destroy Graphics Pipeline (frees VkPipeline and VkPipelineLayout)
+    m_visibilityPass.reset();
+    m_resolvePass.reset();
+    m_blitPass.reset();
+    m_uiPass.reset();
+
+    // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
+    m_imguiLayer.reset();
+
+    // 6. Destroy Frame Manager (frees timeline semaphores, command pools, and command buffers)
+    m_frameManager.reset();
+
+    // 7. Destroy Swapchain (frees swapchain images, image views, and depth buffers)
+    m_swapchain.reset();
+
+    // 8. Destroy Context (frees VMA Allocator, VkDevice, Queues, and VkInstance)
+    m_context.reset();
+    m_resized = false;
+    m_totalTime = 0.0f;
+    m_frameTimeMs = 0.0f;
+    m_fps = 0.0f;
+
+    m_window = nullptr;
+
+    VPX_LOG_INFO(Render, "Renderer shut down successfully");
 }
 
 std::expected<std::unique_ptr<Renderer>, RendererError>
@@ -163,154 +209,74 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_frameManager = std::move(frameManagerResult.value());
 
-    // 4. Initialize Meshlet Graphics Pipeline
-    rhi::PipelineCreateInfo pipelineInfo{
-        .context = m_context.get(),
+    // Initialize Visibility Pass (Mesh Shader Pipeline)
+    auto visPassResult = VisibilityPass::Create(*m_context, {
+        .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
         .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.mesh.spv",
         .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.frag.spv",
-        .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
-        .colorFormat = m_swapchain->GetImageFormat(),
+        .colorFormat = VisibilityBuffer::Format,
         .depthFormat = m_swapchain->GetDepthFormat(),
-        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        .cullMode = VK_CULL_MODE_BACK_BIT, // Backface culling
-        .polygonMode = VK_POLYGON_MODE_FILL,
-        .depthTest = true, // 3D Depth test
-        .depthWrite = true, // 3D Depth write
-        .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL, // Reverse-Z
-        .pushConstantSize = sizeof(MeshletPushConstants), // 208 bytes
-        .pushConstantStages = VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT // Mesh shader stage
-    };
-
-    auto pipelineResult = rhi::Pipeline::Create(pipelineInfo);
-    if (!pipelineResult.has_value()) {
-        VPX_LOG_FATAL(Render, "Failed to create Mesh Shader Pipeline: {}", rhi::PipelineErrorToString(pipelineResult.error()));
+        .debugName = "VisibilityPass"
+    });
+    if (!visPassResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create VisibilityPass: {}", VisibilityPassErrorToString(visPassResult.error()));
         return std::unexpected(RendererError::PipelineCreationFailed);
     }
-    m_meshPipeline = std::move(pipelineResult.value());
+    m_visibilityPass = std::move(visPassResult.value());
 
-    // 5. Generate Procedural Meshlets (UV Sphere)
-        auto modelResult = assets::GltfLoader::LoadFromFile("src/assets/models/ABeautifulGame.gltf");
-    MeshletData meshletData;
-    if (modelResult.has_value()) {
-        VPX_PROFILE_ZONE_COLOR("meshletData", ::vpx::profile_color::GpuMesh);
-        const auto& model = modelResult.value();
-
-
-        size_t totalVertices = 0;
-        size_t totalIndices = 0;
-        for (const auto& node : model.nodes) {
-            if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= model.meshes.size()) continue;
-            const auto& mesh = model.meshes[node.meshIndex];
-            for (const auto& prim : mesh.primitives) {
-                totalVertices += prim.vertices.size();
-                totalIndices += prim.indices.size();
-            }
-        }
-
-        // Flatten all primitives across all scene nodes using their worldTransform
-        std::vector<MeshVertex> allVertices;
-        std::vector<uint32_t> allIndices;
-        allVertices.reserve(totalVertices);
-        allIndices.reserve(totalIndices);
-
-        for (const auto& node : model.nodes) {
-            // Compute normalMat once per node, not inside for loop, saves a lot of time
-            glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(node.worldTransform)));
-            if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= model.meshes.size()) continue;
-
-            const auto& mesh = model.meshes[node.meshIndex];
-            for (const auto& prim : mesh.primitives) {
-                uint32_t vertexOffset = static_cast<uint32_t>(allVertices.size());
-
-                for (const auto& v: prim.vertices) {
-                    MeshVertex transformed = v;
-                    glm::vec4 worldPos = node.worldTransform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
-                    transformed.position[0] = worldPos.x;
-                    transformed.position[1] = worldPos.y;
-                    transformed.position[2] = worldPos.z;
-
-                    glm::vec3 worldNorm = glm::normalize(normalMat * glm::vec3(v.normal[0], v.normal[1], v.normal[2]));
-                    transformed.normal[0] = worldNorm.x;
-                    transformed.normal[1] = worldNorm.y;
-                    transformed.normal[2] = worldNorm.z;
-
-                    allVertices.push_back(transformed);
-                }
-
-                for (uint32_t idx : prim.indices) {
-                    allIndices.push_back(vertexOffset + idx);
-                }
-            }
-        }
-
-        if (!allVertices.empty() && !allIndices.empty()) {
-            meshletData = MeshletBuilder::BuildMeshlets(allVertices, allIndices);
-        } else {
-            meshletData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
-        }
-
-        // Auto-frame Camera to model's exact bounding sphere
-        glm::vec3 center(model.boundingSphereCenter[0], model.boundingSphereCenter[1], model.boundingSphereCenter[2]);
-        float radius = std::max(model.boundingSphereRadius, 0.5f);
-        m_camera.LookAt(center + glm::vec3(0.0f, radius * 0.5f, radius * 2.2f), center);
+    auto visBufferResult = VisibilityBuffer::Create(*m_context, {
+        .width = m_swapchain->GetExtent().width,
+        .height = m_swapchain->GetExtent().height,
+        .debugName = "MainVisibilityBuffer"
+    });
+    if (!visBufferResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create Visibility Buffer: {}", VisibilityBufferErrorToString(visBufferResult.error()));
+        return std::unexpected(RendererError::InitializationFailed);
     }
+    m_visibilityBuffer = std::move(visBufferResult.value());
 
-    m_totalMeshlets = static_cast<uint32_t>(meshletData.meshlets.size());
-
-    // Vertex Buffer (MeshVertex[])
-    auto vBufRes = rhi::Buffer::Create({
-        .context = m_context.get(),
-        .size = meshletData.vertices.size() * sizeof(MeshVertex),
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "Meshlet_VertexBuffer"
+    // Create HDR Scene Color Buffer (R16G16B16A16_SFLOAT)
+    auto hdrResult = HdrColorBuffer::Create(*m_context, {
+        .width = m_swapchain->GetExtent().width,
+        .height = m_swapchain->GetExtent().height,
+        .debugName = "HdrSceneColor"
     });
-    m_vertexBuffer = std::move(vBufRes.value());
-    m_vertexBuffer->Upload(meshletData.vertices.data(), meshletData.vertices.size() * sizeof(MeshVertex));
+    if (!hdrResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create HDR Scene Color Buffer: {}", HdrColorBufferErrorToString(hdrResult.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_hdrSceneColor = std::move(hdrResult.value());
 
-    // Meshlet Descriptors Buffer (Meshlet[])
-    auto mBufRes = rhi::Buffer::Create({
-        .context = m_context.get(),
-        .size = meshletData.meshlets.size() * sizeof(Meshlet),
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "Meshlet_DescriptorBuffer"
+    // Create Visibility Buffer Resolve Pass
+    auto resolvePassRes = ResolvePass::Create(*m_context, {
+        .shaderPath = std::filesystem::path(VPX_SHADER_DIR) / "visbuffer_resolve.comp.spv",
+        .debugName = "VisibilityResolvePass"
     });
-    m_meshletBuffer = std::move(mBufRes.value());
-    m_meshletBuffer->Upload(meshletData.meshlets.data(), meshletData.meshlets.size() * sizeof(Meshlet));
+    if (!resolvePassRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create ResolvePass: {}", ResolvePassErrorToString(resolvePassRes.error()));
+        return std::unexpected(RendererError::PipelineCreationFailed);
+    }
+    m_resolvePass = std::move(resolvePassRes.value());
 
-    // Meshlet Vertices Indirection Buffer (uint32_t[])
-    auto mvBufRes = rhi::Buffer::Create({
-        .context = m_context.get(),
-        .size = meshletData.meshletVertices.size() * sizeof(uint32_t),
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "Meshlet_VerticesIndexBuffer"
+    // Create HDR to Swapchain Blit Pass
+    auto blitPassRes = BlitPass::Create(*m_context, {
+        .debugName = "HdrToSwapchainBlitPass"
     });
-    m_meshletVerticesBuffer = std::move(mvBufRes.value());
-    m_meshletVerticesBuffer->Upload(meshletData.meshletVertices.data(), meshletData.meshletVertices.size() * sizeof(uint32_t));
+    if (!blitPassRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create BlitPass: {}", BlitPassErrorToString(blitPassRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_blitPass = std::move(blitPassRes.value());
 
-    // Meshlet Triangles Micro-Index Buffer (uint8_t[])
-    auto mtBufRes = rhi::Buffer::Create({
-        .context = m_context.get(),
-        .size = meshletData.meshletTriangles.size() * sizeof(uint8_t),
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "Meshlet_TrianglesMicroIndexBuffer"
-    });
-    m_meshletTrianglesBuffer = std::move(mtBufRes.value());
-    m_meshletTrianglesBuffer->Upload(meshletData.meshletTriangles.data(), meshletData.meshletTriangles.size() * sizeof(uint8_t));
+    auto modelRes = MeshletModel::LoadFromFile(*m_context, "src/assets/models/bistro.gltf");
+    if (!modelRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to load model: {}", MeshletModelErrorToString(modelRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_model = std::move(modelRes.value());
 
-    // Meshlet Bounds Buffer (MeshletBounds[])
-    auto mbBufRes = rhi::Buffer::Create({
-        .context = m_context.get(),
-        .size = meshletData.bounds.size() * sizeof(MeshletBounds),
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        .memoryType = rhi::BufferMemoryType::Upload,
-        .debugName = "Meshlet_BoundsBuffer"
-    });
-    m_meshletBoundsBuffer = std::move(mbBufRes.value());
-    m_meshletBoundsBuffer->Upload(meshletData.bounds.data(), meshletData.bounds.size() * sizeof(MeshletBounds));
+    // Auto Frame camera to model bounds
+    m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
 
     // Culling Parameters & Outputs Buffer
     auto cpBufRes = rhi::Buffer::Create({
@@ -348,6 +314,17 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_imguiLayer = std::move(uiResult.value());
 
+    // Initialize UI Pass
+    auto uiPassRes = UiPass::Create(*m_context, {
+        .imguiLayer = m_imguiLayer.get(),
+        .debugName = "ImGuiUiPass"
+    });
+    if (!uiPassRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create UiPass: {}", UiPassErrorToString(uiPassRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_uiPass = std::move(uiPassRes.value());
+
     VkCommandBuffer initCmd = m_frameManager->GetCurrentFrame().mainCommandBuffer;
     m_tracyGpuCtx = rhi::CreateGpuProfilerContext(
         m_context->GetPhysicalDevice(),
@@ -363,15 +340,17 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
 std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     VPX_PROFILE_ZONE_COLOR("Renderer::DrawFrame", ::vpx::profile_color::Renderer);
 
-    // Zero-Size Minimization Check
-    if (m_window->IsMinimized() || m_window->GetFramebufferWidth() == 0 || m_window->GetFramebufferHeight() == 0) {
-        return false; // Frame skipped cleanly while minimized
+    UpdateTimings();
+
+    if (!m_window || m_window->IsMinimized() || m_window->GetFramebufferWidth() == 0 || m_window->GetFramebufferHeight() == 0) {
+        return false;
     }
 
-    // Handle Pending Resize
-    if (m_resized) {
-        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
-        m_resized = false;
+    uint32_t fbWidth = m_window ? m_window->GetFramebufferWidth() : 0;
+    uint32_t fbHeight = m_window ? m_window->GetFramebufferHeight() : 0;
+    VkExtent2D swapExtent = m_swapchain->GetExtent();
+    if (m_resized || (fbWidth > 0 && fbHeight > 0 && (fbWidth != swapExtent.width || fbHeight != swapExtent.height))) {
+        HandleResize(fbWidth, fbHeight);
     }
 
     // 1. Begin Frame (CPU Timeline Semaphore Wait & Command Pool Reset)
@@ -381,14 +360,11 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         return std::unexpected(RendererError::FrameBeginFailed);
     }
 
-    // Query the active frame slot (0 or 1 for k_MaxFramesInFlight = 2)
     uint32_t currentFrameIndex = m_frameManager->GetCurrentFrameIndex();
+    ReadbackTelemetry(currentFrameIndex);
 
-    // CPU readback of previous frame's counter (guaranteed finished via timeline semaphore)
-    const auto* mappedOutputs = reinterpret_cast<const uint32_t*>(m_cullingOutputBuffer->GetMappedData());
-    if (mappedOutputs) {
-        m_visibleMeshlets = mappedOutputs[(currentFrameIndex * 64) / sizeof(uint32_t)];
-    }
+    float deltaTime = m_frameTimeMs * 0.001f;
+    UpdateCameraAndUi(deltaTime);
 
     auto& currentFrame = m_frameManager->GetCurrentFrame();
     VkCommandBuffer cmd = currentFrame.mainCommandBuffer;
@@ -396,34 +372,61 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     // 2. Acquire Next Swapchain Image
     uint32_t imageIndex = 0;
     VkResult acquireRes = m_swapchain->AcquireNextImage(currentFrame.imageAvailableSemaphore, &imageIndex);
-
     if (acquireRes == VK_ERROR_OUT_OF_DATE_KHR) {
-        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
-        return false; // Frame skipped during swapchain recreation
+        HandleResize(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+        return false;
     } else if (acquireRes != VK_SUCCESS && acquireRes != VK_SUBOPTIMAL_KHR) {
         VPX_LOG_ERROR(Render, "Failed to acquire swapchain image");
         return std::unexpected(RendererError::SwapchainCreationFailed);
     }
 
-    const auto& swapchainImages = m_swapchain->GetImages();
-    VkImage colorImage = swapchainImages[imageIndex].image;
-    VkImageView colorView = swapchainImages[imageIndex].view;
-    VkExtent2D extent = m_swapchain->GetExtent();
+    // 3. Prepare Culling & Push Constants
+    glm::mat4 model = glm::mat4(1.0f);
+    glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
+    MeshletPushConstants pushConstants = PrepareCullingAndConstants(cmd, currentFrameIndex, mvp, model);
 
+    // 4. Record 4-Pass Pipeline (Visibility -> Resolve -> Blit -> UI)
+    RecordRenderPasses(cmd, imageIndex, pushConstants);
+
+    // 5. Submit Frame to Graphics Queue
+    VkSemaphore renderFinishedSemaphore = m_swapchain->GetRenderFinishedSemaphore(imageIndex);
+    if (m_frameManager->SubmitFrame(m_context->GetGraphicsQueue(), renderFinishedSemaphore) != VK_SUCCESS) {
+        VPX_LOG_ERROR(Render, "Failed to submit frame to graphics queue");
+        return std::unexpected(RendererError::SubmitFailed);
+    }
+
+    // 6. Present Frame to Swapchain Surface
+    VkResult presentRes = m_swapchain->QueuePresent(m_context->GetPresentQueue(), imageIndex);
+    if (presentRes == VK_ERROR_OUT_OF_DATE_KHR || presentRes == VK_SUBOPTIMAL_KHR) {
+        HandleResize(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+    }
+
+    VPX_PROFILE_FRAME_END();
+    return true;
+}
+
+void Renderer::UpdateTimings() noexcept {
     auto currentTime = std::chrono::high_resolution_clock::now();
     if (m_lastFrameTime.time_since_epoch().count() > 0) {
         m_frameTimeMs = std::chrono::duration<float, std::milli>(currentTime - m_lastFrameTime).count();
         m_fps = 1000.0f / (m_frameTimeMs > 0.0f ? m_frameTimeMs : 1.0f);
     }
     m_lastFrameTime = currentTime;
+    m_totalTime += m_frameTimeMs * 0.001f;
+}
 
-    // Live Camera Update (Processes mouse/keyboard, isolated from ImGui)
-    float deltaTime = m_frameTimeMs * 0.001f;
+void Renderer::ReadbackTelemetry(uint32_t frameIndex) noexcept {
+    const auto* mappedOutputs = reinterpret_cast<const uint32_t*>(m_cullingOutputBuffer->GetMappedData());
+    if (mappedOutputs) {
+        m_visibleMeshlets = mappedOutputs[(frameIndex * 64) / sizeof(uint32_t)];
+    }
+}
+
+void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
     if (m_window) {
         m_camera.Update(*m_window, deltaTime);
     }
 
-    // 1. Prepare Camera Telemetry
     const glm::vec3& camPos = m_camera.GetPosition();
     const glm::vec3& camTarget = m_camera.GetTarget();
 
@@ -440,28 +443,24 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .requestReset = false
     };
 
-    // Prepare Culling Telemetry & Controls
     ui::CullingDiagnosticsInfo cullingInfo{
-        .totalMeshlets = m_totalMeshlets,
+        .totalMeshlets = m_model ? m_model->GetTotalMeshlets() : 0,
         .visibleMeshlets = m_visibleMeshlets,
         .enableFrustum = m_enableFrustumCulling,
         .enableCone = m_enableConeCulling,
         .freezeCullingView = m_freezeCullingView
     };
 
-    // Begin UI Frame & Draw Diagnostics
     m_imguiLayer->BeginFrame();
     const auto& gpuInfo = m_context->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo);
+    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo, &m_debugMode);
     m_imguiLayer->EndFrame();
 
-    // Apply User Culling Changes back to Renderer
     m_enableFrustumCulling = cullingInfo.enableFrustum;
     m_enableConeCulling = cullingInfo.enableCone;
     m_freezeCullingView = cullingInfo.freezeCullingView;
 
-    // Apply User Changes back to Camera
     CameraMode selectedMode = (camInfo.mode == 0) ? CameraMode::Orbit : CameraMode::Fly;
     if (selectedMode != m_camera.GetMode()) {
         m_camera.SetMode(selectedMode);
@@ -472,123 +471,33 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     if (camInfo.requestReset) {
         m_camera.LookAt(glm::vec3(0.0f, 1.5f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f));
     }
+}
 
-    // 3. Pre-Render Barriers
-    VkImageMemoryBarrier2 preBarriers[2] = {
-        // Color Barrier
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-            .srcAccessMask = 0,
-            .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .image = colorImage,
-            .subresourceRange = {
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .baseMipLevel = 0,
-                .levelCount = 1,
-                .baseArrayLayer = 0,
-                .layerCount = 1
-            }
-        },
-        // Depth Barrier
-        {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-            .srcAccessMask = 0,
-            .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            .image = m_swapchain->GetDepthImage(),
-            .subresourceRange = {
-                .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                .baseMipLevel = 0,
-                .levelCount = 1,
-                .baseArrayLayer = 0,
-                .layerCount = 1
-            }
-        }
-    }; // End of preBarriers
+MeshletPushConstants Renderer::PrepareCullingAndConstants(
+    VkCommandBuffer cmd,
+    uint32_t frameIndex,
+    const glm::mat4& mvp,
+    const glm::mat4& model) noexcept {
 
-    VkDependencyInfo preDependencyInfo{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 2,
-        .pImageMemoryBarriers = preBarriers
+    GpuCullingParams currentParams{
+        .cameraPos = glm::vec4(m_camera.GetPosition(), 1.0f)
     };
-    vkCmdPipelineBarrier2(cmd, &preDependencyInfo);
+    const auto planes = m_camera.GetFrustumPlanes();
+    std::ranges::copy(planes, currentParams.frustumPlanes);
 
-    // Dynamic Rendering Attachments
-    VkRenderingAttachmentInfo colorAttachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = colorView,
-        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = m_clearColor
-    };
-
-    VkRenderingAttachmentInfo depthAttachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = m_swapchain->GetDepthImageView(),
-        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .clearValue = {
-            .depthStencil = {
-                .depth = 0.0f,
-                .stencil = 0
-            }
-        }
-    };
-
-    VkRenderingInfo renderingInfo{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = { .offset = {0, 0}, .extent = extent },
-        .layerCount = 1,
-        .colorAttachmentCount = 1,
-        .pColorAttachments = &colorAttachment,
-        .pDepthAttachment = &depthAttachment
-    };
-
-    // Extract Frustum Planes on CPU (once per frame)
-    glm::mat4 vp = m_camera.GetViewProjectionMatrix();
-    glm::vec4 row0 = glm::vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
-    glm::vec4 row1 = glm::vec4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
-    glm::vec4 row2 = glm::vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
-    glm::vec4 row3 = glm::vec4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
-
-    GpuCullingParams currentParams{};
-    currentParams.frustumPlanes[0] = row3 + row0; // Left:   w + x >= 0
-    currentParams.frustumPlanes[1] = row3 - row0; // Right:  w - x >= 0
-    currentParams.frustumPlanes[2] = row3 + row1; // Bottom: w + y >= 0
-    currentParams.frustumPlanes[3] = row3 - row1; // Top:    w - y >= 0
-    currentParams.frustumPlanes[4] = row3 - row2; // Near:   w - z >= 0 (Reverse-Z)
-    currentParams.frustumPlanes[5] = row2;        // Far:    z >= 0     (Reverse-Z)
-    for (int i = 0; i < 6; ++i) {
-        float len = glm::length(glm::vec3(currentParams.frustumPlanes[i]));
-        currentParams.frustumPlanes[i] /= (len > 0.0f) ? len : 1.0f;
-    }
-    currentParams.cameraPos = glm::vec4(m_camera.GetPosition(), 1.0f);
-
-    // Freeze Frustum handing
     if (!m_freezeCullingView) {
         m_frozenCullingParams = currentParams;
     }
 
-    // Upload culling params to current frame slot
-    size_t paramsOffset = currentFrameIndex * sizeof(GpuCullingParams);
+    size_t paramsOffset = frameIndex * sizeof(GpuCullingParams);
     m_cullingParamsBuffer->Upload(&m_frozenCullingParams, sizeof(GpuCullingParams), paramsOffset);
 
-    // Clear GPU atomic counter for current frame slot
-    size_t outputOffset = currentFrameIndex * 64;
+    size_t outputOffset = frameIndex * 64;
     vkCmdFillBuffer(cmd, m_cullingOutputBuffer->GetHandle(), outputOffset, sizeof(uint32_t), 0);
 
-    // Synchronization2 Barrier (TRANSFER_WRITE | HOST_WRITE -> TASK_SHADER SHADER_STORAGE_READ | SHADER_STORAGE_WRITE)
     VkMemoryBarrier2 cullingBarrier{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .pNext = nullptr,
         .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
         .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_HOST_WRITE_BIT,
         .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT,
@@ -596,134 +505,107 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     };
     VkDependencyInfo cullingDependency{
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .pNext = nullptr,
         .memoryBarrierCount = 1,
         .pMemoryBarriers = &cullingBarrier
     };
     vkCmdPipelineBarrier2(cmd, &cullingDependency);
 
+    uint32_t cullingFlags = 0;
+    if (m_enableFrustumCulling) cullingFlags |= (1u << 0);
+    if (m_enableConeCulling)    cullingFlags |= (1u << 1);
+    if (m_freezeCullingView)    cullingFlags |= (1u << 2);
 
-    vkCmdBeginRendering(cmd, &renderingInfo);
-    {
-        VPX_GPU_PROFILE_ZONE(m_tracyGpuCtx, cmd, "Meshlet Triangle Rasterization")
-        // 1. Bind Mesh Shader Graphics Pipeline
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_meshPipeline->GetHandle());
+    return MeshletPushConstants{
+        .modelViewProjection = mvp,
+        .modelMatrix = model,
+        .vertexBufferAddress = m_model->GetVertexBufferAddress(),
+        .meshletBufferAddress = m_model->GetMeshletBufferAddress(),
+        .meshletVerticesAddress = m_model->GetMeshletVerticesAddress(),
+        .meshletTrianglesAddress = m_model->GetMeshletTrianglesAddress(),
+        .meshletBoundsAddress = m_model->GetMeshletBoundsAddress(),
+        .cullingParamsAddress = m_cullingParamsBuffer->GetDeviceAddress() + paramsOffset,
+        .cullingOutputAddress = m_cullingOutputBuffer->GetDeviceAddress() + outputOffset,
+        .time = m_totalTime,
+        .totalMeshlets = m_model->GetTotalMeshlets(),
+        .instanceID = 0,
+        .materialID = 0,
+        .cullingFlags = cullingFlags,
+        ._pad = 0
+    };
+}
 
-        // 2. Set Dynamic Viewport & Scissor
-        VkViewport viewport{
-            .x = 0.0f,
-            .y = 0.0f,
-            .width = static_cast<float>(extent.width),
-            .height = static_cast<float>(extent.height),
-            .minDepth = 0.0f,
-            .maxDepth = 1.0f
-        };
-        VkRect2D scissor{
-            .offset = {0, 0},
-            .extent = extent
-        };
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
+void Renderer::RecordRenderPasses(
+    VkCommandBuffer cmd,
+    uint32_t imageIndex,
+    const MeshletPushConstants& pushConstants
+    ) noexcept {
 
-        m_totalTime += m_frameTimeMs * 0.001f;
+    const auto& swapchainImages = m_swapchain->GetImages();
+    VkImage colorImage = swapchainImages[imageIndex].image;
+    VkImageView colorView = swapchainImages[imageIndex].view;
+    VkExtent2D extent = m_swapchain->GetExtent();
 
-        // World transform (Stationary identity so we can orbit around the object, or keep it rotating)
-        glm::mat4 model = glm::mat4(1.0f);
+    // 1. Visibility Pass
+    m_visibilityPass->Execute(cmd, VisibilityPassParams{
+        .visibilityBuffer = *m_visibilityBuffer,
+        .depthImage = m_swapchain->GetDepthImage(),
+        .depthImageView = m_swapchain->GetDepthImageView(),
+        .screenExtent = extent,
+        .pushConstants = pushConstants,
+        .gpuProfileCtx = m_tracyGpuCtx
+    });
 
-        // Compute MVP directly from our interactive Camera
-        glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
+    // 2. Resolve Pass
+    m_resolvePass->Execute(cmd, ResolvePassParams{
+        .visibilityBuffer = *m_visibilityBuffer,
+        .hdrColorBuffer = *m_hdrSceneColor,
+        .modelViewProjection = pushConstants.modelViewProjection,
+        .modelMatrix = pushConstants.modelMatrix,
+        .screenExtent = extent,
+        .globalVerticesAddress = pushConstants.vertexBufferAddress,
+        .meshletsAddress = pushConstants.meshletBufferAddress,
+        .meshletVerticesAddress = pushConstants.meshletVerticesAddress,
+        .meshletTrianglesAddress = pushConstants.meshletTrianglesAddress,
+        .debugMode = m_debugMode,
+        .gpuProfileCtx = m_tracyGpuCtx
+    });
 
-        uint32_t cullingFlags = 0;
-        if (m_enableFrustumCulling) cullingFlags |= (1u << 0);
-        if (m_enableConeCulling)    cullingFlags |= (1u << 1);
-        if (m_freezeCullingView)    cullingFlags |= (1u << 2);
+    // 3. Blit Pass
+    m_blitPass->Execute(cmd, BlitPassParams{
+        .srcHdrColor = *m_hdrSceneColor,
+        .dstSwapchainImage = colorImage,
+        .dstExtent = extent,
+        .filter = VK_FILTER_LINEAR,
+        .gpuProfileCtx = m_tracyGpuCtx
+    });
 
-        VkDeviceAddress paramsAddress = m_cullingParamsBuffer->GetDeviceAddress() + paramsOffset;
-        VkDeviceAddress outputAddress = m_cullingOutputBuffer->GetDeviceAddress() + outputOffset;
+    // 4. UI Pass
+    m_uiPass->Execute(cmd, UiPassParams{
+        .dstSwapchainImage = colorImage,
+        .dstSwapchainImageView = colorView,
+        .screenExtent = extent,
+        .enabled = true,
+        .gpuProfileCtx = m_tracyGpuCtx
+    });
 
-        // 3. Push 208-byte Constants (Matrices + BDA Pointers + Metadata)
-        MeshletPushConstants pushConstants{
-            .modelViewProjection = mvp,
-            .modelMatrix = model,
-            .vertexBufferAddress = m_vertexBuffer->GetDeviceAddress(),
-            .meshletBufferAddress = m_meshletBuffer->GetDeviceAddress(),
-            .meshletVerticesAddress = m_meshletVerticesBuffer->GetDeviceAddress(),
-            .meshletTrianglesAddress = m_meshletTrianglesBuffer->GetDeviceAddress(),
-            .meshletBoundsAddress = m_meshletBoundsBuffer->GetDeviceAddress(),
-            .cullingParamsAddress = paramsAddress,
-            .cullingOutputAddress = outputAddress,
-            .time = m_totalTime,
-            .totalMeshlets = m_totalMeshlets,
-            .instanceID = 0,
-            .materialID = 0,
-            .cullingFlags = cullingFlags,
-            ._pad = 0
-        };
-
-        vkCmdPushConstants(
-            cmd,
-            m_meshPipeline->GetLayout(),
-            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT,
-            0,
-            sizeof(pushConstants),
-            &pushConstants
-        );
-
-        // 4. Dispatch Task Workgroups (Each workgroup processes 32 meshlets in 1 warp)
-        uint32_t taskGroupCount = (m_totalMeshlets + 31) / 32;
-        vkCmdDrawMeshTasksEXT(cmd, taskGroupCount, 1, 1);
-
-        // 5. Render ImGui UI
-        m_imguiLayer->Render(cmd);
-    }
-    vkCmdEndRendering(cmd);
-
-    // Collect GPU queries for Tracy
     VPX_GPU_PROFILE_COLLECT(m_tracyGpuCtx, cmd)
+}
 
-    // 5. Post-Render Barrier (Synchronization2): COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR
-    VkImageMemoryBarrier2 postRenderBarrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
-        .dstAccessMask = 0,
-        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        .image = colorImage,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        }
-    };
+void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
+    if (width == 0 || height == 0) return;
 
-    VkDependencyInfo postDependencyInfo{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &postRenderBarrier
-    };
-
-    vkCmdPipelineBarrier2(cmd, &postDependencyInfo);
-
-    // 6. Submit Frame to Graphics Queue (passing per-image presentation semaphore)
-    VkSemaphore renderFinishedSemaphore = m_swapchain->GetRenderFinishedSemaphore(imageIndex);
-    VkResult submitRes = m_frameManager->SubmitFrame(m_context->GetGraphicsQueue(), renderFinishedSemaphore);
-    if (submitRes != VK_SUCCESS) {
-        VPX_LOG_ERROR(Render, "Failed to submit frame to graphics queue");
-        return std::unexpected(RendererError::SubmitFailed);
+    if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(m_context->GetDevice());
     }
 
-    // 7. Present Frame to Swapchain Surface
-    VkResult presentRes = m_swapchain->QueuePresent(m_context->GetPresentQueue(), imageIndex);
+    m_swapchain->Recreate(width, height);
+    VkExtent2D newExtent = m_swapchain->GetExtent();
 
-    if (presentRes == VK_ERROR_OUT_OF_DATE_KHR || presentRes == VK_SUBOPTIMAL_KHR) {
-        m_swapchain->Recreate(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
-    }
-
-    VPX_PROFILE_FRAME_END();
-    return true; // Frame successfully rendered
+    (void)m_visibilityBuffer->Resize(newExtent.width, newExtent.height);
+    (void)m_hdrSceneColor->Resize(newExtent.width, newExtent.height);
+    m_camera.SetAspect(static_cast<float>(newExtent.width) / static_cast<float>(newExtent.height));
+    m_resized = false;
 }
 
 void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
@@ -731,53 +613,6 @@ void Renderer::OnResize(uint32_t width, uint32_t height) noexcept {
     if (width > 0 && height > 0) {
         m_camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
     }
-}
-
-void Renderer::Shutdown() noexcept {
-    // 1. Wait for GPU to finish all in-flight rendering work first
-    if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(m_context->GetDevice());
-    }
-
-    // 2. Destroy Tracy GPU Profiler Context (frees Vulkan query pools)
-    if (m_tracyGpuCtx != nullptr) {
-        rhi::DestroyGpuProfilerContext(m_tracyGpuCtx);
-        m_tracyGpuCtx = nullptr;
-    }
-
-    // 3. Destroy all GPU Meshlet BDA Buffers (Must happen while VMA allocator is alive)
-    m_vertexBuffer.reset();
-    m_meshletBuffer.reset();
-    m_meshletVerticesBuffer.reset();
-    m_meshletTrianglesBuffer.reset();
-    m_meshletBoundsBuffer.reset();
-    m_cullingParamsBuffer.reset();
-    m_cullingOutputBuffer.reset();
-    m_totalMeshlets = 0;
-    m_visibleMeshlets = 0;
-
-    // 4. Destroy Graphics Pipeline (frees VkPipeline and VkPipelineLayout)
-    m_meshPipeline.reset();
-
-    // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
-    m_imguiLayer.reset();
-
-    // 6. Destroy Frame Manager (frees timeline semaphores, command pools, and command buffers)
-    m_frameManager.reset();
-
-    // 7. Destroy Swapchain (frees swapchain images, image views, and depth buffers)
-    m_swapchain.reset();
-
-    // 8. Destroy Context (frees VMA Allocator, VkDevice, Queues, and VkInstance)
-    m_context.reset();
-    m_resized = false;
-    m_totalTime = 0.0f;
-    m_frameTimeMs = 0.0f;
-    m_fps = 0.0f;
-
-    m_window = nullptr;
-
-    VPX_LOG_INFO(Render, "Renderer shut down successfully");
 }
 
 } // End of namespace vpx::renderer

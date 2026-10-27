@@ -1,0 +1,115 @@
+#pragma once
+
+#include "rhi/vulkan/context.h"
+#include "rhi/vulkan/tracy_gpu.h"
+#include "rhi/pipeline/compute_pipeline.h"
+#include "renderer/targets/visibility_buffer.h"
+#include "renderer/targets/hdr_color_buffer.h"
+
+#include <volk.h>
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <memory>
+#include <string_view>
+#include <string>
+
+namespace vpx::renderer {
+
+enum class ResolvePassError : uint8_t {
+    DescriptorSetLayoutCreationFailed,
+    PipelineCreationFailed
+};
+
+[[nodiscard]] std::string_view ResolvePassErrorToString(ResolvePassError error) noexcept;
+
+// Execution payload passed each frame
+struct ResolvePassParams {
+    VisibilityBuffer& visibilityBuffer;
+    HdrColorBuffer& hdrColorBuffer;
+
+    // Camera & Transform
+    glm::mat4 modelViewProjection{ 1.0f };
+    glm::mat4 modelMatrix{ 1.0f };
+    VkExtent2D screenExtent{ 0, 0 };
+
+    // 64-bit Buffer Device Adresses (BDA)
+    VkDeviceAddress globalVerticesAddress = 0;
+    VkDeviceAddress meshletsAddress = 0;
+    VkDeviceAddress meshletVerticesAddress = 0;
+    VkDeviceAddress meshletTrianglesAddress = 0;
+
+    // Telemetry & Debug
+    uint32_t debugMode = 0; // 0: Shaded, 1: Clusters, 2: Normals, 3: Barycentrics
+    TracyVkCtx gpuProfileCtx = nullptr;
+};
+
+struct alignas(16) ResolvePushConstants {
+    glm::mat4 modelViewProjection;
+    glm::mat4 modelMatrix;
+    uint64_t globalVerticesAddress;
+    uint64_t meshletsAddress;
+    uint64_t meshletVerticesAddress;
+    uint64_t meshletTrianglesAddress;
+    glm::uvec2 screenExtent;
+    uint32_t debugMode = 0;
+    uint32_t padding = 0;
+};
+static_assert(sizeof(ResolvePushConstants) == 176, "ResolvePushConstants must be exactly 176 bytes");
+
+// Pass Creation Info
+struct ResolvePassCreateInfo {
+    std::filesystem::path shaderPath = "shaders/visbuffer_resolve.comp.spv";
+    std::string_view debugName = "VisibilityResolvePass";
+};
+
+class ResolvePass final {
+private:
+    struct PrivateToken { explicit PrivateToken() = default; };
+
+public:
+    explicit ResolvePass(PrivateToken) noexcept;
+    ~ResolvePass() { Destroy(); }
+
+    // Move-only RAII
+    ResolvePass(const ResolvePass&) = delete;
+    ResolvePass& operator=(const ResolvePass&) = delete;
+
+    ResolvePass(ResolvePass&& other) noexcept;
+    ResolvePass& operator=(ResolvePass&& other) noexcept;
+
+    // Factory method
+    [[nodiscard]] static std::expected<std::unique_ptr<ResolvePass>, ResolvePassError>
+    Create(const rhi::Context& context, const ResolvePassCreateInfo& info = {}) noexcept;
+
+    void Destroy() noexcept;
+
+    // non-virtual execution
+    void Execute(VkCommandBuffer cmd, const ResolvePassParams& params) noexcept;
+
+    // Getters
+    [[nodiscard]] VkPipeline GetPipeline() const noexcept {
+        return m_pipeline ? m_pipeline->GetHandle() : VK_NULL_HANDLE;
+    }
+    [[nodiscard]] VkPipelineLayout GetPipelineLayout() const noexcept {
+        return m_pipeline ? m_pipeline->GetLayout() : VK_NULL_HANDLE;
+    }
+    [[nodiscard]] VkDescriptorSetLayout GetDescriptorSetLayout() const noexcept {
+        return m_pipeline ? m_pipeline->GetDescriptorSetLayout() : VK_NULL_HANDLE;
+    }
+    [[nodiscard]] std::string_view GetDebugName() const noexcept { return m_debugName; }
+
+private:
+    [[nodiscard]] std::expected<void, ResolvePassError> InitInternal(
+        const rhi::Context& context,
+        const ResolvePassCreateInfo& info
+    ) noexcept;
+
+    const rhi::Context* m_context = nullptr;
+    std::unique_ptr<rhi::ComputePipeline> m_pipeline;
+    std::string m_debugName;
+};
+
+} // End of namespace vpx::renderer

@@ -237,7 +237,7 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
     }
 }
 
-void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo) noexcept {
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, uint32_t* debugMode) noexcept {
     (void)frameTimeMs;
     (void)fps;
 
@@ -258,6 +258,17 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
         ImGui::Separator();
         ImGui::Text("Frame Time: %.2f ms", smoothedMs);
         ImGui::Text("FPS: %.1f", smoothedFps);
+
+        // Render Mode Debug Dropdown
+        if (debugMode) {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Render Mode");
+            const char* modes[] = { "Shaded", "Meshlet Clusters", "World Normals", "Barycentrics" };
+            int currentMode = static_cast<int>(*debugMode);
+            if (ImGui::Combo("View", &currentMode, modes, 4)) {
+                *debugMode = static_cast<uint32_t>(currentMode);
+            }
+        }
 
         // GPU Meshlet Culling Section
         if (cullingInfo) {

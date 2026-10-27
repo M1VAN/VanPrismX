@@ -1,0 +1,187 @@
+#include "renderer/passes/resolve_pass.h"
+#include "core/logging.h"
+#include "core/profiler.h"
+#include "rhi/vulkan/vk_check.h"
+
+namespace vpx::renderer {
+
+std::string_view ResolvePassErrorToString(ResolvePassError error) noexcept {
+    switch (error) {
+        case ResolvePassError::DescriptorSetLayoutCreationFailed: return "ResolvePass descriptor set layout creation failed";
+        case ResolvePassError::PipelineCreationFailed: return "ResolvePass compute pipeline creation failed";
+    }
+    return "Unknown ResolvePass error";
+}
+
+ResolvePass::ResolvePass(PrivateToken) noexcept {}
+
+ResolvePass::ResolvePass(ResolvePass&& other) noexcept
+    : m_context(other.m_context)
+    , m_pipeline(std::move(other.m_pipeline))
+    , m_debugName(std::move(other.m_debugName)) {
+
+    other.m_context = nullptr;
+}
+
+ResolvePass& ResolvePass::operator=(ResolvePass&& other) noexcept {
+    if (this != &other) {
+        Destroy();
+        m_context = other.m_context;
+        m_pipeline = std::move(other.m_pipeline);
+        m_debugName = std::move(other.m_debugName);
+        other.m_context = nullptr;
+    }
+    return *this;
+}
+
+void ResolvePass::Destroy() noexcept {
+    m_pipeline.reset();
+    m_context = nullptr;
+}
+
+std::expected<std::unique_ptr<ResolvePass>, ResolvePassError>
+ResolvePass::Create(const rhi::Context& context, const ResolvePassCreateInfo& info) noexcept {
+    VPX_PROFILE_ZONE_COLOR("ResolvePass::Create", ::vpx::profile_color::Compute);
+
+    auto pass = std::make_unique<ResolvePass>(PrivateToken{});
+    auto initRes = pass->InitInternal(context, info);
+    if (!initRes.has_value()) {
+        return std::unexpected(initRes.error());
+    }
+    return pass;
+}
+
+std::expected<void, ResolvePassError>
+ResolvePass::InitInternal(
+    const rhi::Context& context,
+    const ResolvePassCreateInfo& info
+) noexcept {
+    m_context = &context;
+    m_debugName = info.debugName;
+
+    // Binding 0: visibilityTexture (Sampled Image)
+    // Binding 1: outputHdrTexture (Storage Image)
+    rhi::ComputePipelineCreateInfo compInfo{
+        .shaderPath = info.shaderPath,
+        .entryPoint = "main",
+        .usePushDescriptors = true,
+        .descriptorBindings = {
+            {
+                .binding = 0,
+                .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+                .pImmutableSamplers = nullptr
+            },
+            {
+                .binding = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+                .pImmutableSamplers = nullptr
+            }
+        },
+        .pushConstantSize = sizeof(ResolvePushConstants),
+        .debugName = info.debugName
+    };
+
+    auto pipeRes = rhi::ComputePipeline::Create(context, compInfo);
+    if (!pipeRes.has_value()) {
+        VPX_LOG_ERROR(Render, "ResolvePass: failed to create resolve compute pipeline '{}' : {}", info.debugName, rhi::ComputePipelineErrorToString(pipeRes.error()));
+        return std::unexpected(ResolvePassError::PipelineCreationFailed);
+    }
+
+    m_pipeline = std::move(pipeRes.value());
+    VPX_LOG_INFO(Render, "Initialized Visibility Resolve Pass [{}]", m_debugName);
+    return {};
+}
+
+void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) noexcept {
+    VPX_PROFILE_ZONE_COLOR("ResolvePass::Execute", ::vpx::profile_color::Compute);
+    VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Buffer Resolve")
+
+    if (!m_pipeline || params.screenExtent.width == 0 || params.screenExtent.height == 0) {
+        return;
+    }
+
+    params.visibilityBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    params.hdrColorBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_GENERAL);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline->GetHandle());
+
+    VkDescriptorImageInfo visImageInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = params.visibilityBuffer.GetImageView(),
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    VkDescriptorImageInfo hdrImageInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = params.hdrColorBuffer.GetImageView(),
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+    };
+
+    VkWriteDescriptorSet descriptorWrites[2]{
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext = nullptr,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .pImageInfo = &visImageInfo,
+            .pBufferInfo = nullptr,
+            .pTexelBufferView = nullptr
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext = nullptr,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .pImageInfo = &hdrImageInfo,
+            .pBufferInfo = nullptr,
+            .pTexelBufferView = nullptr
+        }
+    };
+
+    vkCmdPushDescriptorSetKHR(
+        cmd,
+        VK_PIPELINE_BIND_POINT_COMPUTE,
+        m_pipeline->GetLayout(),
+        0,
+        2,
+        descriptorWrites
+    );
+
+    ResolvePushConstants pushConstants{
+        .modelViewProjection = params.modelViewProjection,
+        .modelMatrix = params.modelMatrix,
+        .globalVerticesAddress = params.globalVerticesAddress,
+        .meshletsAddress = params.meshletsAddress,
+        .meshletVerticesAddress = params.meshletVerticesAddress,
+        .meshletTrianglesAddress = params.meshletTrianglesAddress,
+        .screenExtent = { params.screenExtent.width, params.screenExtent.height },
+        .debugMode = params.debugMode,
+        .padding = 0
+    };
+
+    vkCmdPushConstants(
+        cmd,
+        m_pipeline->GetLayout(),
+        VK_SHADER_STAGE_COMPUTE_BIT,
+        0,
+        sizeof(ResolvePushConstants),
+        &pushConstants
+    );
+
+    // 16x16 tiling, produce almost 30% higher CS SM Warp Occupancy compared to 8x8
+    const uint32_t groupCountX = (params.screenExtent.width + 15) / 16;
+    const uint32_t groupCountY = (params.screenExtent.height + 15) / 16;
+    vkCmdDispatch(cmd, groupCountX, groupCountY, 1);
+}
+
+} // End of namespace vpx::renderer

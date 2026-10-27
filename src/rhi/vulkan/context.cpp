@@ -411,12 +411,14 @@ bool Context::CreateLogicalDevice() noexcept {
 
     const std::vector<const char*> deviceExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        VK_EXT_MESH_SHADER_EXTENSION_NAME
+        VK_EXT_MESH_SHADER_EXTENSION_NAME,
+        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
     };
 
     // Enable Vulkan 1.0 COre Features (shaderInt64 for 74-bit BDA pointer arithmetic)
     VkPhysicalDeviceFeatures deviceFeatures10{};
     deviceFeatures10.shaderInt64 = VK_TRUE; // Enables 64-bit integer instructuins in SPIR-V
+    deviceFeatures10.geometryShader = VK_TRUE; // Enables OpCapability Geometry for PrimitiveId in Fragment Shaders
 
     VkDeviceCreateInfo deviceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,

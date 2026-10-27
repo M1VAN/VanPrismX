@@ -204,6 +204,31 @@ void Camera::UpdateMatrices() noexcept {
     m_inverseViewProjectionMatrix = glm::inverse(m_viewProjectionMatrix);
 }
 
+FrustumPlanes Camera::GetFrustumPlanes() const noexcept {
+    // Extract row vectors from the column-major view-projection matrix
+    const glm::vec4 row0{ m_viewProjectionMatrix[0][0], m_viewProjectionMatrix[1][0], m_viewProjectionMatrix[2][0], m_viewProjectionMatrix[3][0] };
+    const glm::vec4 row1{ m_viewProjectionMatrix[0][1], m_viewProjectionMatrix[1][1], m_viewProjectionMatrix[2][1], m_viewProjectionMatrix[3][1] };
+    const glm::vec4 row2{ m_viewProjectionMatrix[0][2], m_viewProjectionMatrix[1][2], m_viewProjectionMatrix[2][2], m_viewProjectionMatrix[3][2] };
+    const glm::vec4 row3{ m_viewProjectionMatrix[0][3], m_viewProjectionMatrix[1][3], m_viewProjectionMatrix[2][3], m_viewProjectionMatrix[3][3] };
+
+    FrustumPlanes planes{};
+    // extraction for Reverse-Z [0.0 (far), 1.0 (near)]
+    planes[0] = row3 + row0;
+    planes[1] = row3 - row0;
+    planes[2] = row3 + row1;
+    planes[3] = row3 - row1;
+    planes[4] = row3 - row2;
+    planes[5] = row2;
+
+    // Normalize each plane equation (A*x + B*y + C*z + D = 0 -> |A,B,C| = 1)
+    for (auto& plane : planes) {
+        const float len = glm::length(glm::vec3(plane));
+        plane /= (len > 0.0f) ? len : 1.0f;
+    }
+
+    return planes;
+}
+
 void Camera::SetAspect(float aspect) noexcept {
     if (aspect > 0.0f) {
         m_aspect = aspect;

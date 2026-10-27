@@ -5,6 +5,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <array>
 #include <cstdint>
 
 namespace vpx::core { class Window; }
@@ -13,7 +14,7 @@ namespace vpx::renderer {
 
 enum class CameraMode : uint8_t {
     Orbit, // Arcball rotation around target point
-    Fly    // First-person free fly (WASD + mouse look)
+    Fly,   // First-person free fly (WASD + mouse look)
 };
 
 struct CameraCreateInfo {
@@ -28,6 +29,8 @@ struct CameraCreateInfo {
     float mouseSensitivity = 0.15f;
     float zoomSpeed = 0.5f;
 };
+
+using FrustumPlanes = std::array<glm::vec4, 6>;
 
 class Camera final {
 public:
@@ -61,6 +64,9 @@ public:
     [[nodiscard]] const glm::mat4& GetInverseViewMatrix() const noexcept { return m_inverseViewMatrix; }
     [[nodiscard]] const glm::mat4& GetInverseProjectionMatrix() const noexcept { return m_inverseProjectionMatrix; }
     [[nodiscard]] const glm::mat4& GetInverseViewProjectionMatrix() const noexcept { return m_inverseViewProjectionMatrix; }
+
+    // Frustum & Clipping
+    [[nodiscard]] FrustumPlanes GetFrustumPlanes() const noexcept;
 
     // Vector Getters
     [[nodiscard]] const glm::vec3& GetPosition() const noexcept { return m_position; }

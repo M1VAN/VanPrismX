@@ -82,7 +82,8 @@ public:
         double vramGB,
         std::string_view gpuName,
         CameraDiagnosticsInfo* cameraInfo = nullptr,
-        CullingDiagnosticsInfo* cullingInfo = nullptr
+        CullingDiagnosticsInfo* cullingInfo = nullptr,
+        uint32_t* debugMode = nullptr
     ) noexcept;
 
 private:
