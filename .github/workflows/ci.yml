@@ -11,7 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VULKAN_SDK_VERSION: "1.4.350.0"
   MESA_WIN_VERSION: "25.0.0"
   SCCACHE_GHA_ENABLED: "true"
 
@@ -55,14 +54,37 @@ jobs:
             wayland-protocols \
             pkg-config
 
-      - name: Install Vulkan SDK (Headers, Loader, Validation Layers, SPIRV-Tools, Slang)
-        uses: humbletim/setup-vulkan-sdk@v1.2.0
+      - name: Resolve latest LunarG Vulkan SDK version (Linux)
+        id: vk-ver
+        run: |
+          VK_VERSION=$(curl -fsSL https://vulkan.lunarg.com/sdk/latest/linux.txt | tr -d '[:space:]')
+          echo "version=${VK_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "VULKAN_SDK=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64" >> "$GITHUB_ENV"
+          echo "${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Cache LunarG Vulkan SDK (Linux)
+        id: cache-vulkansdk
+        uses: actions/cache@v4
         with:
-          vulkan-version: ${{ env.VULKAN_SDK_VERSION }}
-          vulkan-components: Vulkan-Headers, Vulkan-Loader, Vulkan-ValidationLayers, SPIRV-Tools, slang
+          path: .vulkansdk
+          key: linux-vulkansdk-${{ steps.vk-ver.outputs.version }}
+
+      - name: Download & Extract LunarG Vulkan SDK (Linux)
+        if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
+        run: |
+          VK_VER="${{ steps.vk-ver.outputs.version }}"
+          mkdir -p .vulkansdk
+          if curl -fsSL -o /tmp/vulkansdk.tar.xz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.xz"; then
+            tar -xf /tmp/vulkansdk.tar.xz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.xz
+          else
+            curl -fsSL -o /tmp/vulkansdk.tar.gz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.gz"
+            tar -xf /tmp/vulkansdk.tar.gz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.gz
+          fi
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.6
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
@@ -131,14 +153,34 @@ jobs:
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@v5
 
-      - name: Install Vulkan SDK (Headers, Loader, Validation Layers, SPIRV-Tools, Slang)
-        uses: humbletim/setup-vulkan-sdk@v1.2.0
+      - name: Resolve latest LunarG Vulkan SDK version (Windows)
+        id: vk-ver
+        shell: pwsh
+        run: |
+          $vkVersion = (curl.exe -fsSL https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
+          "version=$vkVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "VULKAN_SDK=C:\VulkanSDK\$vkVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\VulkanSDK\$vkVersion\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Cache LunarG Vulkan SDK (Windows)
+        id: cache-vulkansdk
+        uses: actions/cache@v4
         with:
-          vulkan-version: ${{ env.VULKAN_SDK_VERSION }}
-          vulkan-components: Vulkan-Headers, Vulkan-Loader, Vulkan-ValidationLayers, SPIRV-Tools, slang
+          path: C:\VulkanSDK
+          key: windows-vulkansdk-${{ steps.vk-ver.outputs.version }}
+
+      - name: Download & Install LunarG Vulkan SDK (Windows)
+        if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $vkVer = "${{ steps.vk-ver.outputs.version }}"
+          $installer = "$env:TEMP\vulkansdk-windows-X64-$vkVer.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$vkVer/windows/vulkansdk-windows-X64-$vkVer.exe"
+          Start-Process -FilePath $installer -ArgumentList "--root", "C:\VulkanSDK\$vkVer", "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait
+          Remove-Item $installer -Force
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.6
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
