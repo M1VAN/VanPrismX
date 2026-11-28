@@ -42,6 +42,7 @@ jobs:
             ninja-build \
             mold \
             xvfb \
+            libvulkan-dev \
             mesa-vulkan-drivers \
             vulkan-tools \
             libx11-dev \
@@ -60,6 +61,7 @@ jobs:
           VK_VERSION=$(curl -fsSL https://vulkan.lunarg.com/sdk/latest/linux.txt | tr -d '[:space:]')
           echo "version=${VK_VERSION}" >> "$GITHUB_OUTPUT"
           echo "VULKAN_SDK=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Cache LunarG Vulkan SDK (Linux)
@@ -223,18 +225,35 @@ jobs:
           7z x ".mesa/mesa.7z" -o".mesa" -y | Out-Null
           Remove-Item ".mesa/mesa.7z" -Force
 
+      - name: Register Lavapipe ICD & Validation Layer in Windows Registry
+        shell: pwsh
+        run: |
+          $icdFile = Get-ChildItem -Path ".mesa" -Recurse -Filter "lvp_icd.x86_64.json" | Select-Object -First 1
+          if (-not $icdFile) {
+            Write-Error "Could not find lvp_icd.x86_64.json under .mesa"
+            exit 1
+          }
+          $icdPath = $icdFile.FullName
+          $icdFile.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "Registering Lavapipe ICD: $icdPath"
+          New-Item -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icdPath -Value 0 -PropertyType DWORD -Force | Out-Null
+
+          $layerJson = Join-Path $env:VULKAN_SDK "Bin\VkLayer_khronos_validation.json"
+          if (-not (Test-Path $layerJson)) {
+            Write-Error "Could not find $layerJson"
+            exit 1
+          }
+          Write-Host "Registering Validation Layer: $layerJson"
+          New-Item -Path "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -Name $layerJson -Value 0 -PropertyType DWORD -Force | Out-Null
+
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         shell: pwsh
-        env:
-          VK_DRIVER_FILES: ${{ github.workspace }}\.mesa\x64\lvp_icd.x86_64.json
-          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}\Bin
         run: vulkaninfo --summary
 
       - name: Run Windowed Smoke Test (Win32 Desktop + Lavapipe + Validation + SyncVal)
         shell: pwsh
-        env:
-          VK_DRIVER_FILES: ${{ github.workspace }}\.mesa\x64\lvp_icd.x86_64.json
-          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}\Bin
         run: |
           .\build\VanPrismX.exe --smoke-frames 3 --require-validation --sync-val
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
