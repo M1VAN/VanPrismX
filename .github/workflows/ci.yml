@@ -23,8 +23,8 @@ jobs:
       matrix:
         compiler:
           - name: clang
-            cc: clang
-            cxx: clang++
+            cc: clang-19
+            cxx: clang++-19
           - name: gcc
             cc: gcc
             cxx: g++
@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang \
+            clang-19 \
             g++ \
             ninja-build \
             mold \
@@ -115,13 +115,20 @@ jobs:
 
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         env:
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
-        run: vulkaninfo --summary
+        run: |
+          LVP_ICD=$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -name 'lvp_icd*.json' 2>/dev/null | head -n 1)
+          if [ -z "$LVP_ICD" ]; then
+            echo "Could not find Lavapipe ICD JSON. Available ICDs:"
+            ls -la /usr/share/vulkan/icd.d/ /etc/vulkan/icd.d/ 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          echo "VK_DRIVER_FILES=${LVP_ICD}" >> "$GITHUB_ENV"
+          VK_DRIVER_FILES="${LVP_ICD}" vulkaninfo --summary
 
       - name: Run Windowed Smoke Test (xvfb + Lavapipe + Validation + SyncVal)
         env:
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
         run: |
           timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
@@ -169,7 +176,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\VulkanSDK
-          key: windows-vulkansdk-${{ steps.vk-ver.outputs.version }}
+          key: windows-vulkansdk-v2-${{ steps.vk-ver.outputs.version }}
 
       - name: Download & Install LunarG Vulkan SDK (Windows)
         if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
@@ -179,6 +186,9 @@ jobs:
           $installer = "$env:TEMP\vulkansdk-windows-X64-$vkVer.exe"
           curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$vkVer/windows/vulkansdk-windows-X64-$vkVer.exe"
           Start-Process -FilePath $installer -ArgumentList "--root", "C:\VulkanSDK\$vkVer", "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait
+          if (Test-Path "C:\Windows\System32\vulkan-1.dll") {
+            Copy-Item "C:\Windows\System32\vulkan-1.dll" "C:\VulkanSDK\$vkVer\Bin\vulkan-1.dll" -Force
+          }
           Remove-Item $installer -Force
 
       - name: Setup sccache
@@ -250,7 +260,7 @@ jobs:
 
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         shell: pwsh
-        run: vulkaninfo --summary
+        run: vulkaninfoSDK.exe --summary
 
       - name: Run Windowed Smoke Test (Win32 Desktop + Lavapipe + Validation + SyncVal)
         shell: pwsh
