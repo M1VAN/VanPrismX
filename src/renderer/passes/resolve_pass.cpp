@@ -98,7 +98,7 @@ ResolvePass::InitInternal(
 
 void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) noexcept {
     VPX_PROFILE_ZONE_COLOR("ResolvePass::Execute", ::vpx::profile_color::Compute);
-    VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Buffer Resolve")
+    VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Buffer Resolve");
 
     if (!m_pipeline || params.screenExtent.width == 0 || params.screenExtent.height == 0) {
         return;

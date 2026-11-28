@@ -185,10 +185,15 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         &params.pushConstants
     );
 
-    uint32_t taskGroupCount = (params.pushConstants.totalMeshlets + 31) / 32;
-    if (taskGroupCount > 0) {
-        vkCmdDrawMeshTasksEXT(cmd, taskGroupCount, 1, 1);
-    }
+    vkCmdDrawMeshTasksIndirectCountEXT(
+        cmd,
+        params.indirectBuffer,
+        params.indirectOffset,
+        params.countBuffer,
+        params.countOffset,
+        params.maxDrawCount,
+        params.stride
+    );
 
     vkCmdEndRendering(cmd);
 }

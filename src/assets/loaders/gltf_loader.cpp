@@ -192,53 +192,7 @@ std::expected<GltfModel, GltfError> GltfLoader::LoadFromFile(const std::filesyst
         computeWorld(computeWorld, rootIdx, glm::mat4(1.0f));
     }
 
-    // 5. Calculate Model Bounding Sphere in World Space
-    glm::vec3 minAABB(std::numeric_limits<float>::max());
-    glm::vec3 maxAABB(std::numeric_limits<float>::lowest());
-    bool hasVertices = false;
-
-    for (const auto& node : outModel.nodes) {
-        if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= outModel.meshes.size()) {
-            continue;
-        }
-
-        const auto& mesh = outModel.meshes[node.meshIndex];
-        for (const auto& prim : mesh.primitives) {
-            for (const auto& v : prim.vertices) {
-                glm::vec4 worldPos = node.worldTransform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
-                glm::vec3 p(worldPos);
-
-                minAABB = glm::min(minAABB, p);
-                maxAABB = glm::max(maxAABB, p);
-                hasVertices = true;
-            }
-        }
-    }
-
-    if (hasVertices) {
-        glm::vec3 center = (minAABB + maxAABB) * 0.5f;
-        float maxRadiusSq = 0.0f;
-
-        for (const auto& node : outModel.nodes) {
-            if (node.meshIndex < 0 || static_cast<size_t>(node.meshIndex) >= outModel.meshes.size()) continue;
-
-            const auto& mesh = outModel.meshes[node.meshIndex];
-            for (const auto& prim : mesh.primitives) {
-                for (const auto& v : prim.vertices) {
-                    glm::vec4 worldPos = node.worldTransform * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f);
-                    glm::vec3 p(worldPos);
-                    maxRadiusSq = std::max(maxRadiusSq, glm::dot(p - center, p - center));
-                }
-            }
-        }
-
-        outModel.boundingSphereCenter[0] = center.x;
-        outModel.boundingSphereCenter[1] = center.y;
-        outModel.boundingSphereCenter[2] = center.z;
-        outModel.boundingSphereRadius = std::sqrt(maxRadiusSq);
-    }
-
-    VPX_LOG_INFO(Render, "Loaded glTF Model '{}' (Meshes: {}, Nodes: {}, Bounds Radius: {:.2f})", outModel.name, outModel.meshes.size(), outModel.nodes.size(), outModel.boundingSphereRadius);
+    VPX_LOG_INFO(Render, "Loaded glTF Model '{}' (Meshes: {}, Nodes: {})", outModel.name, outModel.meshes.size(), outModel.nodes.size());
     return outModel;
 }
 

@@ -58,8 +58,9 @@ public:
 
     void Destroy() noexcept;
 
-    // CPU Upload (For Upload / Host-Visible Buffers)
+    // CPU Upload / Readback Cache Sync (for Host-Visible Buffers)
     void Upload(const void* data, size_t size, size_t offset = 0) noexcept;
+    void Invalidate(size_t size, size_t offset = 0) const noexcept;
 
     template <typename T>
     void Upload(std::span<const T> data, size_t offset = 0) noexcept {

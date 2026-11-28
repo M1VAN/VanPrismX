@@ -1,15 +1,14 @@
 struct MeshletBounds {
     float3 center;
     float radius;
-    float3 coneApex;
-    float coneCutoff;
     float3 coneAxis;
-    float padding;
+    float coneCutoff;
 };
 
 struct GpuCullingParams {
     float4 frustumPlanes[6];
     float4 cameraPos;
+    float4 _pad;
 };
 
 struct GpuCullingOutputs {
@@ -51,7 +50,7 @@ groupshared float3 s_cullingCameraPos; // Cached culling camera position
 
 // Frustum Culling (Bounding Sphere vs 6 Frustum Planes)
 bool IsFrustumVisible(float3 center, float radius) {
-    [unroll]
+    [unroll] // Flatten the loop
     for (int i = 0; i < 6; ++i) {
         if (dot(s_planes[i].xyz, center) + s_planes[i].w < -radius) {
             return false; // Enture sphere is outside this plane
@@ -77,6 +76,7 @@ void main(
     if (groupThreadID == 0) {
         if (pushConstants.cullingParamsAddress != 0) {
             GpuCullingParams* params = (GpuCullingParams*)pushConstants.cullingParamsAddress;
+            [unroll]
             for (int i = 0; i < 6; ++i) {
                 s_planes[i] = params.frustumPlanes[i];
             }
@@ -93,12 +93,13 @@ void main(
         MeshletBounds* boundsArray = (MeshletBounds*)pushConstants.meshletBoundsAddress;
         MeshletBounds b = boundsArray[meshletID];
 
+        // Transform bounding sphere center to world space (shared by both Frustum & Cone culling)
+        float3 worldCenter = mul(pushConstants.modelMatrix, float4(b.center, 1.0)).xyz;
+
         // 3. Frustum Culling
         bool frustumVisible = true;
         if ((pushConstants.cullingFlags & 1u) != 0) {
-            float4 planes[6];
-            for (int i = 0; i < 6; ++i) planes[i] = s_planes[i];
-            frustumVisible = IsFrustumVisible(b.center, b.radius);
+            frustumVisible = IsFrustumVisible(worldCenter, b.radius);
         }
 
         // 4. Backface Cone Culling in world space
@@ -108,7 +109,6 @@ void main(
             float axisLen = length(worldAxis);
             if (axisLen > 0.0001) {
                 worldAxis /= axisLen;
-                float3 worldCenter = mul(pushConstants.modelMatrix, float4(b.center, 1.0)).xyz;
                 coneVisible = IsConeVisible(worldCenter, b.radius, worldAxis, b.coneCutoff, s_cullingCameraPos);
             }
         }

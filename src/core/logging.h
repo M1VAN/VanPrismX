@@ -67,20 +67,22 @@ void FlushLogging();
 void ShutdownLogging();
 void RegisterSink(std::unique_ptr<ILogSink> sink);
 
-void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t line, std::string_view formattedMsg);
+[[nodiscard]] LogSlot& AcquireLogSlot(LogLevel level, LogCategory category, const char* file, uint32_t line, uint64_t& outWriteIdx) noexcept;
+void CommitLogSlot(uint64_t writeIdx, LogLevel level) noexcept;
 
 // Helper wrapper for macro expansion
 template <typename... Args>
 inline void LogHelper(LogLevel level, LogCategory category,
                 const char* file, uint32_t line,
-                std::format_string<Args...> fmt, Args&&... args) { //or std::format_string<std::remove_cvref_t<Args>...> fmt, Args&&... args) {
-    char buffer[k_MaxLogMessageSize];
-    auto result = std::format_to_n(buffer, sizeof(buffer) - 1, fmt, std::forward<Args>(args)...);
+                std::format_string<Args...> fmt, Args&&... args) {
+    uint64_t writeIdx = 0;
+    LogSlot& slot = AcquireLogSlot(level, category, file, line, writeIdx);
+    auto result = std::format_to_n(slot.message, k_MaxLogMessageSize - 1, fmt, std::forward<Args>(args)...);
 
     // Prevents result.size exeed buffer size(504 bytes)
-    size_t lengthWritten = std::min(static_cast<size_t>(result.size), sizeof(buffer) - 1);
-    buffer[lengthWritten] = '\0';
-    PushLogRaw(level, category, file, line, std::string_view(buffer, lengthWritten));
+    size_t lengthWritten = std::min(static_cast<size_t>(result.size), k_MaxLogMessageSize - 1);
+    slot.message[lengthWritten] = '\0';
+    CommitLogSlot(writeIdx, level);
 }
 
 } // End of namespace vpx::core

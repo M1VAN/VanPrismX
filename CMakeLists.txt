@@ -8,6 +8,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+
+option(VPX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 # ============================================================
 # Vulkan SDK
@@ -25,6 +29,7 @@ FetchContent_Declare(
     VulkanMemoryAllocator
     GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
     GIT_TAG        v3.4.0
+    SYSTEM
 )
 FetchContent_MakeAvailable(VulkanMemoryAllocator)
 
@@ -45,6 +50,7 @@ FetchContent_MakeAvailable(glfw)
 set(KTX_FEATURE_TESTS OFF CACHE BOOL "" FORCE)
 set(KTX_FEATURE_DOCS OFF CACHE BOOL "" FORCE)
 set(KTX_FEATURE_TOOLS OFF CACHE BOOL "" FORCE)
+set(KTX_FEATURE_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     ktx
@@ -68,6 +74,11 @@ FetchContent_Declare(
     GIT_TAG        v1.2
 )
 FetchContent_MakeAvailable(meshoptimizer)
+target_compile_options(meshoptimizer PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-mavx2 -mfma -fno-math-errno -fno-trapping-math>
+    $<$<CXX_COMPILER_ID:MSVC>:/arch:AVX2 /fp:except->
+)
+
 
 # 6. Tracy Profiler
 option(VPX_ENABLE_PROFILING "Enable Tracy Profiler" ON)
@@ -97,69 +108,67 @@ FetchContent_Declare(
     fastgltf
     GIT_REPOSITORY https://github.com/spnda/fastgltf.git
     GIT_TAG        v0.9.0
+    SYSTEM
 )
 FetchContent_MakeAvailable(fastgltf)
+target_compile_options(fastgltf PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-mavx2 -mfma -fno-math-errno -fno-trapping-math>
+    $<$<CXX_COMPILER_ID:MSVC>:/arch:AVX2 /fp:except->
+)
+
+# 9. GLM (Header-Only Math Library)
+set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_LIBRARY OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG        1.0.3
+    SYSTEM
+)
+FetchContent_MakeAvailable(glm)
 
 # ============================================================
-# Slang Shader Compiler Target
+# Slang Shader Compiler Target & SPIR-V Validation Target
 # ============================================================
-find_program(SLANG_COMPILER slangc REQUIRED)
+find_program(SLANG_COMPILER slangc
+    HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
+    REQUIRED
+)
+find_program(SPIRV_VAL spirv-val
+    HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
+    REQUIRED
+)
 
 set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
 set(SHADER_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
-# Compile meshlet.task.slang -> meshlet.task.spv
-add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/meshlet.task.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.task.slang"
-            -stage amplification
-            -target spirv
-            -fvk-use-scalar-layout
-            -entry main
-            -o "${SHADER_BIN_DIR}/meshlet.task.spv"
-    DEPENDS "${SHADER_SRC_DIR}/meshlet.task.slang"
-    COMMENT "Compiling Slang Task Shader: meshlet.task.slang"
-)
+function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
+    add_custom_command(
+        OUTPUT "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
+        COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/${SOURCE_FILE}"
+                -stage ${STAGE}
+                -target spirv
+                -profile spirv_1_6
+                -capability spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle
+                -fvk-use-scalar-layout
+                -warnings-as-errors all
+                -entry main
+                -o "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
+        COMMAND ${SPIRV_VAL}
+                --target-env vulkan1.3
+                --scalar-block-layout
+                "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
+        DEPENDS "${SHADER_SRC_DIR}/${SOURCE_FILE}"
+        COMMENT "Compiling & Validating Slang Shader (${STAGE}): ${SOURCE_FILE}"
+        VERBATIM
+    )
+endfunction()
 
-# Compile meshlet.mesh.slang -> meshlet.mesh.spv
-add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/meshlet.mesh.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.mesh.slang"
-            -stage mesh
-            -target spirv
-            -fvk-use-scalar-layout
-            -entry main
-            -o "${SHADER_BIN_DIR}/meshlet.mesh.spv"
-    DEPENDS "${SHADER_SRC_DIR}/meshlet.mesh.slang"
-    COMMENT "Compiling Slang Mesh Shader: meshlet.mesh.slang"
-)
-
-# Compile meshlet.frag.slang -> meshlet.frag.spv
-add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/meshlet.frag.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/meshlet.frag.slang"
-            -stage fragment
-            -target spirv
-            -fvk-use-scalar-layout
-            -entry main
-            -o "${SHADER_BIN_DIR}/meshlet.frag.spv"
-    DEPENDS "${SHADER_SRC_DIR}/meshlet.frag.slang"
-    COMMENT "Compiling Slang Fragment Shader: meshlet.frag.slang"
-)
-
-# Compile visbuffer_resolve.comp.slang -> visbuffer_resolve.comp.spv
-add_custom_command(
-    OUTPUT "${SHADER_BIN_DIR}/visbuffer_resolve.comp.spv"
-    COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/visbuffer_resolve.comp.slang"
-            -stage compute
-            -target spirv
-            -fvk-use-scalar-layout
-            -entry main
-            -o "${SHADER_BIN_DIR}/visbuffer_resolve.comp.spv"
-    DEPENDS "${SHADER_SRC_DIR}/visbuffer_resolve.comp.slang"
-    COMMENT "Compiling Slang Compute Shader: visbuffer_resolve.comp.slang"
-)
+vpx_add_slang_shader("meshlet.task.slang"           amplification "meshlet.task.spv")
+vpx_add_slang_shader("meshlet.mesh.slang"           mesh          "meshlet.mesh.spv")
+vpx_add_slang_shader("meshlet.frag.slang"           fragment      "meshlet.frag.spv")
+vpx_add_slang_shader("visbuffer_resolve.comp.slang" compute       "visbuffer_resolve.comp.spv")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -186,6 +195,8 @@ target_compile_options(vpx_core PUBLIC
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:
         -fno-exceptions
         -fno-rtti
+        -fno-math-errno
+        -fno-trapping-math
         -mavx2
         -mfma
         -Wall
@@ -193,24 +204,34 @@ target_compile_options(vpx_core PUBLIC
         -Wpedantic
         -Wshadow
         -Wno-unused-parameter
+        -Wno-missing-field-initializers
+        $<$<BOOL:${VPX_WARNINGS_AS_ERRORS}>:-Werror>
     >
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:
         /EHs-c-
         /GR-
+        /Zc:preprocessor
+        /utf-8
         /arch:AVX2
         /W4
+        $<$<BOOL:${VPX_WARNINGS_AS_ERRORS}>:/WX>
     >
 )
-target_link_libraries(vpx_core PUBLIC glfw)
+target_compile_definitions(vpx_core PUBLIC
+    $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN NOMINMAX>
+    $<$<CXX_COMPILER_ID:MSVC>:_HAS_EXCEPTIONS=0>
+)
+target_link_libraries(vpx_core PUBLIC
+    glfw
+    Vulkan::Headers
+    glm::glm-header-only
+)
 
-if(VPX_ENABLE_PROFILING)
-    target_link_libraries(vpx_core PUBLIC Tracy::TracyClient)
-    target_compile_definitions(vpx_core PUBLIC TRACY_ENABLE)
-endif()
 
 # 2. RHI Module (Vulkan Backend)
 add_library(vpx_rhi STATIC
     src/rhi/vulkan/context.cpp
+    src/rhi/vulkan/validation.cpp
     src/rhi/vulkan/swapchain.cpp
     src/rhi/vulkan/frame_data.cpp
     src/rhi/pipeline/pipeline.cpp
@@ -228,8 +249,7 @@ target_link_libraries(vpx_rhi PUBLIC
 )
 
 # 3. UI Module Target
-add_library(vpx_ui STATIC
-    src/ui/imgui_layer.cpp
+set(VPX_IMGUI_THIRD_PARTY_SOURCES
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
@@ -237,6 +257,14 @@ add_library(vpx_ui STATIC
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+)
+set_source_files_properties(${VPX_IMGUI_THIRD_PARTY_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-w>;$<$<CXX_COMPILER_ID:MSVC>:/w>"
+)
+
+add_library(vpx_ui STATIC
+    src/ui/imgui_layer.cpp
+    ${VPX_IMGUI_THIRD_PARTY_SOURCES}
 )
 target_include_directories(vpx_ui SYSTEM PUBLIC
     ${imgui_SOURCE_DIR}
@@ -246,8 +274,6 @@ target_include_directories(vpx_ui PUBLIC src include)
 target_link_libraries(vpx_ui PUBLIC vpx_rhi vpx_core glfw Vulkan::Headers volk)
 
 target_compile_definitions(vpx_ui PUBLIC
-    VK_VERSION_1_3
-    IMGUI_IMPL_VULKAN_HAS_DYNAMIC_RENDERING
     IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     VPX_IMGUI_DIR="${imgui_SOURCE_DIR}"
 )
@@ -265,6 +291,7 @@ add_library(vpx_renderer STATIC
     src/renderer/scene/meshlet.cpp
     src/renderer/scene/camera.cpp
     src/renderer/scene/meshlet_model.cpp
+    src/renderer/scene/meshlet_culler.cpp
     src/renderer/targets/visibility_buffer.cpp
     src/renderer/targets/hdr_color_buffer.cpp
     src/renderer/passes/resolve_pass.cpp
@@ -281,5 +308,8 @@ target_compile_definitions(vpx_renderer PUBLIC
 )
 
 # 6. Main Executable Target
-add_executable(VanPrismX src/app/main.cpp)
+add_executable(VanPrismX
+    src/app/main.cpp
+    src/app/cli_options.cpp
+)
 target_link_libraries(VanPrismX PRIVATE vpx_renderer vpx_ui vpx_rhi vpx_core)

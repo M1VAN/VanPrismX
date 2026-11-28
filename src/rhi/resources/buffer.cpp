@@ -65,6 +65,20 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
     return *this;
 }
 
+void Buffer::Destroy() noexcept {
+    if (m_buffer != VK_NULL_HANDLE && m_allocation != VK_NULL_HANDLE && m_context != nullptr) {
+        vmaDestroyBuffer(m_context->GetAllocator(), m_buffer, m_allocation);
+        m_buffer = VK_NULL_HANDLE;
+        m_allocation = VK_NULL_HANDLE;
+        m_allocationInfo = {};
+        m_deviceAddress = 0;
+        m_mappedData = nullptr;
+        m_size = 0;
+        m_usage = 0;
+    }
+    m_context = nullptr;
+}
+
 std::expected<std::unique_ptr<Buffer>, BufferError>
 Buffer::Create(const BufferCreateInfo& info) noexcept {
     VPX_PROFILE_ZONE_COLOR("Buffer::Create", ::vpx::profile_color::Pipeline);
@@ -197,18 +211,18 @@ void Buffer::Upload(const void* data, size_t size, size_t offset) noexcept {
     vmaFlushAllocation(m_context->GetAllocator(), m_allocation, offset, copySize);
 }
 
-void Buffer::Destroy() noexcept {
-    if (m_buffer != VK_NULL_HANDLE && m_allocation != VK_NULL_HANDLE && m_context != nullptr) {
-        vmaDestroyBuffer(m_context->GetAllocator(), m_buffer, m_allocation);
-        m_buffer = VK_NULL_HANDLE;
-        m_allocation = VK_NULL_HANDLE;
-        m_allocationInfo = {};
-        m_deviceAddress = 0;
-        m_mappedData = nullptr;
-        m_size = 0;
-        m_usage = 0;
+void Buffer::Invalidate(size_t size, size_t offset) const noexcept {
+    if (!m_mappedData || size == 0 || m_context == nullptr) {
+        return;
     }
-    m_context = nullptr;
+    if (offset >= m_size) {
+        VPX_LOG_ERROR(RHI, "Buffer::Invalidate: Offset ({}) exceeds buffer size ({})", offset, m_size);
+        return;
+    }
+
+    size_t invSize = std::min(size, m_size - offset);
+    // No-op HOST_COHERENT heaps; guarantees CPU cache coherency on non-coherent HOST_CACHED heaps
+    vmaInvalidateAllocation(m_context->GetAllocator(), m_allocation, offset, invSize);
 }
 
 } // End of namespace vpx::rhi

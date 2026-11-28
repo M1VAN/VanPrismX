@@ -9,7 +9,7 @@
 namespace vpx::renderer {
 
 MeshletData MeshletBuilder::BuildMeshlets(
-    std::span<const MeshVertex> vertices,
+    std::vector<MeshVertex>&& vertices,
     std::span<const uint32_t> indices,
     size_t maxVertices,
     size_t maxTriangles,
@@ -55,7 +55,7 @@ MeshletData MeshletBuilder::BuildMeshlets(
     size_t totalMeshletTriangles = lastMeshlet.triangle_offset + ((lastMeshlet.triangle_count * 3 + 3) & ~3);
 
     MeshletData outData;
-    outData.vertices.assign(vertices.begin(), vertices.end());
+    outData.vertices = std::move(vertices);
     outData.meshletVertices.assign(localMeshletVertices.begin(), localMeshletVertices.begin() + totalMeshletVertices);
     outData.meshletTriangles.assign(localMeshletTriangles.begin(), localMeshletTriangles.begin() + totalMeshletTriangles);
     outData.meshlets.resize(meshletCount);
@@ -84,22 +84,20 @@ MeshletData MeshletBuilder::BuildMeshlets(
             &localMeshletVertices[src.vertex_offset],
             &localMeshletTriangles[src.triangle_offset],
             src.triangle_count,
-            reinterpret_cast<const float*>(vertices.data()),
-            vertices.size(),
+            reinterpret_cast<const float*>(outData.vertices.data()),
+            outData.vertices.size(),
             sizeof(MeshVertex)
         );
 
         outData.bounds[i] = MeshletBounds{
             .center = { b.center[0], b.center[1], b.center[2] },
             .radius = b.radius,
-            .coneApex = { b.cone_apex[0], b.cone_apex[1], b.cone_apex[2] },
-            .coneCutoff = b.cone_cutoff,
             .coneAxis = { b.cone_axis[0], b.cone_axis[1], b.cone_axis[2] },
-            .padding = 0.0f
+            .coneCutoff = b.cone_cutoff,
         };
     }
 
-    VPX_LOG_INFO(Render, "Built {} meshlet from {} vertices ({} triangles)", meshletCount, vertices.size(), indices.size() / 3);
+    VPX_LOG_INFO(Render, "Built {} meshlet from {} vertices ({} triangles)", meshletCount, outData.vertices.size(), indices.size() / 3);
     return outData;
 }
 
@@ -149,7 +147,7 @@ MeshletData MeshletBuilder::CreateCubeMesh(float size) noexcept {
         20, 21, 22,  22, 23, 20  // Left
     };
 
-    return BuildMeshlets(vertices, indices);
+    return BuildMeshlets(std::move(vertices), indices);
 }
 
 MeshletData MeshletBuilder::CreateSphereMesh(float radius, uint32_t segments, uint32_t rings) noexcept {
@@ -191,7 +189,7 @@ MeshletData MeshletBuilder::CreateSphereMesh(float radius, uint32_t segments, ui
         }
     }
 
-    return BuildMeshlets(vertices, indices);
+    return BuildMeshlets(std::move(vertices), indices);
 }
 
 } // End of namespace vpx::renderer

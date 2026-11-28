@@ -3,6 +3,8 @@
 #include "rhi/vulkan/vk_check.h"
 
 #include <GLFW/glfw3.h>
+#include <array>
+#include <cstring>
 #include <set>
 #include <vector>
 
@@ -12,6 +14,7 @@ std::string_view ContextErrorToString(ContextError error) noexcept {
     switch (error) {
         case ContextError::VolkInitFailed: return "Volk Initialization Failed";
         case ContextError::InstanceCreationFailed: return "VkInstance Creation Failed";
+        case ContextError::ValidationLayerMissing: return "Requested Vulkan Validation Layer Not Found";
         case ContextError::DebugMessengerFailed: return "VkDebugUtilsMessengerEXT Setup Failed";
         case ContextError::SurfaceCreationFailed: return "VkSurfaceKHR Creation Failed";
         case ContextError::NoSuitableGpuFound: return "No Suitable Vulkan 1.3 GPU Found";
@@ -25,7 +28,6 @@ std::string_view ContextErrorToString(ContextError error) noexcept {
 
 Context::Context(Context&& other) noexcept
     : m_instance(other.m_instance)
-    , m_debugMessenger(other.m_debugMessenger)
     , m_surface(other.m_surface)
     , m_physicalDevice(other.m_physicalDevice)
     , m_device(other.m_device)
@@ -36,10 +38,9 @@ Context::Context(Context&& other) noexcept
     , m_presentQueue(other.m_presentQueue)
     , m_computeQueue(other.m_computeQueue)
     , m_transferQueue(other.m_transferQueue)
-    , m_validationEnabled(other.m_validationEnabled) {
+    , m_validation(std::move(other.m_validation)) {
 
     other.m_instance = VK_NULL_HANDLE;
-    other.m_debugMessenger = VK_NULL_HANDLE;
     other.m_surface = VK_NULL_HANDLE;
     other.m_physicalDevice = VK_NULL_HANDLE;
     other.m_device = VK_NULL_HANDLE;
@@ -49,7 +50,6 @@ Context::Context(Context&& other) noexcept
     other.m_computeQueue = VK_NULL_HANDLE;
     other.m_transferQueue = VK_NULL_HANDLE;
     other.m_queueFamilies = {};
-    other.m_validationEnabled = false;
 }
 
 Context& Context::operator=(Context&& other) noexcept {
@@ -57,7 +57,6 @@ Context& Context::operator=(Context&& other) noexcept {
         Destroy();
 
         m_instance = other.m_instance;
-        m_debugMessenger = other.m_debugMessenger;
         m_surface = other.m_surface;
         m_physicalDevice = other.m_physicalDevice;
         m_device = other.m_device;
@@ -68,10 +67,9 @@ Context& Context::operator=(Context&& other) noexcept {
         m_presentQueue = other.m_presentQueue;
         m_computeQueue = other.m_computeQueue;
         m_transferQueue = other.m_transferQueue;
-        m_validationEnabled = other.m_validationEnabled;
+        m_validation = std::move(other.m_validation);
 
         other.m_instance = VK_NULL_HANDLE;
-        other.m_debugMessenger = VK_NULL_HANDLE;
         other.m_surface = VK_NULL_HANDLE;
         other.m_physicalDevice = VK_NULL_HANDLE;
         other.m_device = VK_NULL_HANDLE;
@@ -81,7 +79,6 @@ Context& Context::operator=(Context&& other) noexcept {
         other.m_computeQueue = VK_NULL_HANDLE;
         other.m_transferQueue = VK_NULL_HANDLE;
         other.m_queueFamilies = {};
-        other.m_validationEnabled = false;
     }
     return *this;
 }
@@ -107,9 +104,13 @@ std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo&
         return std::unexpected(ContextError::VolkInitFailed);
     }
 
-    if (!CreateInstance(info)) return std::unexpected(ContextError::InstanceCreationFailed);
+    if (auto res = CreateInstance(info); !res) {
+        return std::unexpected(res.error());
+    }
 
-    if (m_validationEnabled && !SetupDebugMessenger()) return std::unexpected(ContextError::DebugMessengerFailed);
+    if (auto res = m_validation.CreateMessenger(m_instance); !res) {
+        return std::unexpected(ContextError::DebugMessengerFailed);
+    }
 
     if (info.window && !CreateSurface(*info.window)) return std::unexpected(ContextError::SurfaceCreationFailed);
 
@@ -123,36 +124,8 @@ std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo&
     return {};
 }
 
-bool Context::CreateInstance(const ContextCreateInfo& info) noexcept {
-#ifndef NDEBUG
-    m_validationEnabled = info.enableValidationLayers;
-#else
-    m_validationEnabled = false;
-#endif
-
-    // Check if Validation Layer is actually installed on the system
-    if (m_validationEnabled) {
-        uint32_t layerCount = 0;
-        vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
-        std::vector<VkLayerProperties> availableLayers(layerCount);
-        vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
-
-        bool layerFound = false;
-        for (const auto& layer : availableLayers) {
-            if (std::strcmp(layer.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
-                layerFound = true;
-                break;
-            }
-        }
-
-        if (!layerFound) {
-            VPX_LOG_WARN(RHI, "VK_LAYER_KHRONOS_validation requested but not installed. Disabling validation layers.");
-            m_validationEnabled = false;
-        }
-    }
-
+std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInfo& info) noexcept {
     std::string appNameStr(info.appName);
-
     VkApplicationInfo appInfo{
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = appNameStr.c_str(),
@@ -164,20 +137,28 @@ bool Context::CreateInstance(const ContextCreateInfo& info) noexcept {
 
     uint32_t glfwExtCount = 0;
     const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtCount);
-
     std::vector<const char*> extensions;
     if (glfwExtensions && glfwExtCount > 0) {
         extensions.assign(glfwExtensions, glfwExtensions + glfwExtCount);
     }
 
     std::vector<const char*> layers;
-    if (m_validationEnabled) {
-        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-        layers.push_back("VK_LAYER_KHRONOS_validation");
+    ValidationInstanceChain validationChain;
+    const ValidationConfig valConfig{
+        .enableValidationLayers = info.enableValidationLayers,
+        .forceValidationInRelease = info.forceValidationInRelease,
+        .requireValidationLayers = info.requireValidationLayers,
+        .enableSyncValidation = info.enableSyncValidation,
+        .externalErrorCounter = info.validationErrorCounter
+    };
+
+    if (auto res = m_validation.PrepareInstanceChain(valConfig, extensions, layers, validationChain); !res) {
+        return std::unexpected(ContextError::ValidationLayerMissing);
     }
 
     VkInstanceCreateInfo instanceInfo{
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pNext = validationChain.pNext,
         .pApplicationInfo = &appInfo,
         .enabledLayerCount = static_cast<uint32_t>(layers.size()),
         .ppEnabledLayerNames = layers.data(),
@@ -187,27 +168,11 @@ bool Context::CreateInstance(const ContextCreateInfo& info) noexcept {
 
     VkResult res = vkCreateInstance(&instanceInfo, nullptr, &m_instance);
     VPX_VK_CHECK(res, "vkCreateInstance");
-    if (res != VK_SUCCESS) return false;
+    if (res != VK_SUCCESS) return std::unexpected(ContextError::InstanceCreationFailed);
 
     volkLoadInstance(m_instance);
-    VPX_LOG_INFO(RHI, "Created VkInstance (Vulkan 1.3) [Validation: {}]", m_validationEnabled ? "ON" : "OFF");
-    return true;
-}
-
-
-bool Context::SetupDebugMessenger() noexcept {
-    VkDebugUtilsMessengerCreateInfoEXT debugInfo{
-        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
-        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
-        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
-        .pfnUserCallback = DebugCallback
-    };
-
-    VkResult res = vkCreateDebugUtilsMessengerEXT(m_instance, &debugInfo, nullptr, &m_debugMessenger);
-    return res == VK_SUCCESS;
+    VPX_LOG_INFO(RHI, "Created VkInstance (Vulkan 1.3) [Validation: {}]", m_validation.IsEnabled() ? "ON" : "OFF");
+    return {};
 }
 
 bool Context::CreateSurface(const core::Window& window) noexcept {
@@ -270,8 +235,71 @@ QueueFamilyIndices Context::FindQueueFamilies(VkPhysicalDevice device) noexcept 
     return indices;
 }
 
-// Two-Pass Discrete-First GPU Selection Algorithm
+namespace {
 
+[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device) noexcept {
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> available(extCount);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
+
+    constexpr std::array<const char*, 3> k_RequiredExts = {
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        VK_EXT_MESH_SHADER_EXTENSION_NAME,
+        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
+    };
+
+    for (const char* req : k_RequiredExts) {
+        bool found = false;
+        for (const auto& ext : available) {
+            if (std::strcmp(ext.extensionName, req) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool SupportsRequiredFeatures(VkPhysicalDevice device) noexcept {
+    if (!SupportsRequiredDeviceExtensions(device)) return false;
+
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
+    };
+    VkPhysicalDeviceVulkan13Features features13{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+        .pNext = &meshFeatures
+    };
+    VkPhysicalDeviceVulkan12Features features12{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = &features13
+    };
+    VkPhysicalDeviceFeatures2 features2{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &features12
+    };
+    vkGetPhysicalDeviceFeatures2(device, &features2);
+
+    return features2.features.shaderInt64 == VK_TRUE &&
+           features2.features.geometryShader == VK_TRUE &&
+           features12.drawIndirectCount == VK_TRUE &&
+           features12.shaderInt8 == VK_TRUE &&
+           features12.descriptorIndexing == VK_TRUE &&
+           features12.scalarBlockLayout == VK_TRUE &&
+           features12.timelineSemaphore == VK_TRUE &&
+           features12.bufferDeviceAddress == VK_TRUE &&
+           features13.inlineUniformBlock == VK_TRUE &&
+           features13.synchronization2 == VK_TRUE &&
+           features13.dynamicRendering == VK_TRUE &&
+           meshFeatures.taskShader == VK_TRUE &&
+           meshFeatures.meshShader == VK_TRUE;
+}
+
+} // namespace
+
+// Two-Pass Discrete-First GPU Selection Algorithm
 bool Context::SelectPhysicalDevice() noexcept {
     uint32_t deviceCount = 0;
     vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
@@ -296,7 +324,7 @@ bool Context::SelectPhysicalDevice() noexcept {
             props.apiVersion >= VK_API_VERSION_1_3) {
 
             QueueFamilyIndices indices = FindQueueFamilies(device);
-            if (indices.IsComplete()) {
+            if (indices.IsComplete() && SupportsRequiredFeatures(device)) {
                 selectedDevice = device;
                 selectedIndices = indices;
                 break; // Found a valid Discrete GPU, stop searching immediately
@@ -304,9 +332,9 @@ bool Context::SelectPhysicalDevice() noexcept {
         }
     }
 
-    // Pass 2: Fallback to Integrated GPU if no Discrete GPU exists
+    // Pass 2: Fallback to Integrated or Software GPU if no Discrete GPU exists
     if (selectedDevice == VK_NULL_HANDLE) {
-        VPX_LOG_WARN(RHI, "No Discrete GPU found. Falling back to Integrated GPU...");
+        VPX_LOG_WARN(RHI, "No Discrete GPU found. Falling back to Integrated or Software GPU...");
 
         for (const auto& device : devices) {
             VkPhysicalDeviceProperties props;
@@ -314,7 +342,7 @@ bool Context::SelectPhysicalDevice() noexcept {
 
             if (props.apiVersion >= VK_API_VERSION_1_3) {
                 QueueFamilyIndices indices = FindQueueFamilies(device);
-                if (indices.IsComplete()) {
+                if (indices.IsComplete() && SupportsRequiredFeatures(device)) {
                     selectedDevice = device;
                     selectedIndices = indices;
                     break;
@@ -402,6 +430,7 @@ bool Context::CreateLogicalDevice() noexcept {
     VkPhysicalDeviceVulkan12Features features12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &features13,
+        .drawIndirectCount = VK_TRUE, // GPU-driven indirect draw count
         .shaderInt8 = VK_TRUE, // SPIR-V Int8 capability
         .descriptorIndexing = VK_TRUE,
         .scalarBlockLayout = VK_TRUE, // scalar struct layout
@@ -484,33 +513,12 @@ void Context::Destroy() noexcept {
         m_surface = VK_NULL_HANDLE;
     }
 
-    if (m_debugMessenger != VK_NULL_HANDLE) {
-        vkDestroyDebugUtilsMessengerEXT(m_instance, m_debugMessenger, nullptr);
-        m_debugMessenger = VK_NULL_HANDLE;
-    }
+    m_validation.DestroyMessenger(m_instance);
 
     if (m_instance != VK_NULL_HANDLE) {
         vkDestroyInstance(m_instance, nullptr);
         m_instance = VK_NULL_HANDLE;
     }
-}
-
-VKAPI_ATTR VkBool32 VKAPI_CALL Context::DebugCallback(
-    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-    VkDebugUtilsMessageTypeFlagsEXT type,
-    const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
-    void* userData) noexcept {
-
-    (void)type;
-    (void)userData;
-
-    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        VPX_LOG_ERROR(RHI, "[Vulkan Validation] {}", callbackData->pMessage);
-    } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-        VPX_LOG_WARN(RHI, "[Vulkan Validation] {}", callbackData->pMessage);
-    }
-
-    return VK_FALSE;
 }
 
 } // End of namespace vpx::rhi

@@ -1,22 +1,22 @@
+#include "app/cli_options.h"
 #include "renderer/renderer.h"
 #include "core/platform/window.h"
 #include "core/logging.h"
 #include "core/platform/path.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <thread>
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
-
     // Establish Canonical Project Root & Working Directory
     const auto projectRoot = ::vpx::core::platform::FindProjectRoot();
     std::error_code ec;
     std::filesystem::current_path(projectRoot, ec);
 
-    // 1. Initialize Logging Sybsystem First
+    // 1. Initialize Logging Subsystem First
     ::vpx::core::InitLogging("vanprismx.log");
 
     VPX_LOG_INFO(App, "==========================================");
@@ -28,6 +28,12 @@ int main(int argc, char** argv) {
     VPX_LOG_DEBUG(App, "This is a DEBUG log (Compiled out in Release mode)");
     VPX_LOG_INFO(App,  "This is an INFO log (Active in Debug and Release)");
     VPX_LOG_WARN(App,  "This is a WARN log (Triggers synchronous auto-flush)");
+
+    auto cliOpts = ::vpx::app::ParseCliArgs(argc, argv);
+    if (!cliOpts.has_value()) {
+        ::vpx::core::ShutdownLogging();
+        return EXIT_FAILURE;
+    }
 
     // 2. Initialize Window
     ::vpx::core::WindowCreateInfo windowInfo{
@@ -46,11 +52,16 @@ int main(int argc, char** argv) {
     }
 
     // 3. Initialize Renderer (Context, Swapchain & FrameManager)
+    std::atomic<uint32_t> validationErrors{0};
     ::vpx::renderer::RendererCreateInfo rendererInfo{
         .window = &window,
         .appName = "VanPrismX Engine",
         .vsync = true,
-        .enableValidationLayers = true
+        .enableValidationLayers = true,
+        .forceValidationInRelease = cliOpts->requireValidation,
+        .requireValidationLayers = cliOpts->requireValidation,
+        .enableSyncValidation = cliOpts->syncVal,
+        .validationErrorCounter = &validationErrors
     };
 
     auto rendererResult = ::vpx::renderer::Renderer::Create(rendererInfo);
@@ -63,7 +74,6 @@ int main(int argc, char** argv) {
 
     auto renderer = std::move(rendererResult.value());
 
-
     // Print GPU Diagnostics
     const auto& gpuInfo = renderer->GetContext()->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
@@ -72,6 +82,8 @@ int main(int argc, char** argv) {
     VPX_LOG_INFO(App, "Entering main application loop...");
 
     // 4. Main Rendering Loop
+    uint32_t renderedFrames = 0;
+    uint32_t failedFrames = 0;
     while (!window.ShouldClose()) {
         window.PollEvents();
 
@@ -84,20 +96,42 @@ int main(int argc, char** argv) {
         // Draw Frame
         auto drawResult = renderer->DrawFrame();
         if (!drawResult.has_value()) {
+            ++failedFrames;
             VPX_LOG_ERROR(App, "DrawFrame failed: {}", ::vpx::renderer::RendererErrorToString(drawResult.error()));
+            if (cliOpts->smokeFrames > 0) {
+                break;
+            }
+        } else if (drawResult.value()) {
+            ++renderedFrames;
         }
 
         // Per frame log flush
         ::vpx::core::FlushLogging();
+
+        if (cliOpts->smokeFrames > 0 && renderedFrames >= cliOpts->smokeFrames) {
+            break;
+        }
     }
 
-    // 5. Clean Shutdown
+    // 5. Clean Shutdown (Full teardown before reading validationErrors so vkDestroy* errors are counted)
     VPX_LOG_INFO(App, "Exiting main application loop...");
 
-    // Explicit Window and logging Shutdown
     renderer->Shutdown();
+    renderer.reset();
     window.Shutdown();
+
+    const uint32_t totalValidationErrors = validationErrors.load(std::memory_order_relaxed);
+    if (cliOpts->smokeFrames > 0) {
+        VPX_LOG_INFO(App, "Smoke test finished: renderedFrames={}, failedFrames={}, validationErrors={}",
+                     renderedFrames, failedFrames, totalValidationErrors);
+    }
+
     ::vpx::core::ShutdownLogging();
+
+    if (cliOpts->smokeFrames > 0 &&
+        (failedFrames > 0 || renderedFrames < cliOpts->smokeFrames || totalValidationErrors > 0)) {
+        return EXIT_FAILURE;
+    }
 
     return EXIT_SUCCESS;
 }

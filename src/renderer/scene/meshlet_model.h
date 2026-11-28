@@ -70,7 +70,7 @@ public:
     [[nodiscard]] uint32_t GetTotalTriangles() const noexcept { return m_totalTriangles; }
 
     // Bounding Sphere & Automatic Camera Framing
-    [[nodiscard]] const glm::vec3& GetBoundingCenter() noexcept { return m_boundingCenter; }
+    [[nodiscard]] const glm::vec3& GetBoundingCenter() const noexcept { return m_boundingCenter; }
     [[nodiscard]] float GetBoundingRadius() const noexcept { return m_boundingRadius; }
     [[nodiscard]] glm::vec3 GetInitialCameraPosition() const noexcept {
         return m_boundingCenter + glm::vec3(0.0f, m_boundingRadius * 0.4f, m_boundingRadius * 2.2f);
@@ -96,7 +96,7 @@ private:
     uint32_t m_totalTriangles = 0;
 
     glm::vec3 m_boundingCenter{ 0.0f };
-    float m_boundingRadius = 1.0f;
+    float m_boundingRadius = 0.0f;
 
     std::string m_debugName;
 };

@@ -127,7 +127,9 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
         VkDescriptorSetLayoutCreateInfo setLayoutInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .pNext = nullptr,
-            .flags = info.usePushDescriptors ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0u,
+            .flags = info.usePushDescriptors
+                ? VkDescriptorSetLayoutCreateFlags{VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR}
+                : VkDescriptorSetLayoutCreateFlags{0},
             .bindingCount = static_cast<uint32_t>(info.descriptorBindings.size()),
             .pBindings = info.descriptorBindings.data()
         };

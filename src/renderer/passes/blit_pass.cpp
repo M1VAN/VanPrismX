@@ -58,10 +58,11 @@ void BlitPass::Execute(VkCommandBuffer cmd, const BlitPassParams& params) noexce
     params.srcHdrColor.TransitionLayout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
     // Transition Swapchain destination image: UNDEFINED -> TRANSFER_DST_OPTIMAL
+    // srcStageMask matches imageAvailableSemaphore wait stage (BLIT_BIT) to chain execution dependency from acquire
     VkImageMemoryBarrier2 swapchainToDstBarrier{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .pNext = nullptr,
-        .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+        .srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
         .srcAccessMask = 0,
         .dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
         .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,

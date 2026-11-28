@@ -1,0 +1,210 @@
+name: VanPrismX CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VULKAN_SDK_VERSION: "1.4.350.0"
+  MESA_WIN_VERSION: "25.0.0"
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  linux-build-and-smoke:
+    name: Linux (${{ matrix.compiler.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - name: clang
+            cc: clang
+            cxx: clang++
+          - name: gcc
+            cc: gcc
+            cxx: g++
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & Mesa Lavapipe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            g++ \
+            ninja-build \
+            mold \
+            xvfb \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            pkg-config
+
+      - name: Install Vulkan SDK (Headers, Loader, Validation Layers, SPIRV-Tools, Slang)
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkan-version: ${{ env.VULKAN_SDK_VERSION }}
+          vulkan-components: Vulkan-Headers, Vulkan-Loader, Vulkan-ValidationLayers, SPIRV-Tools, slang
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .fetchcontent
+          key: linux-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            linux-fetchcontent-
+
+      - name: Configure CMake (RelWithDebInfo, -Werror, Ninja + mold)
+        env:
+          CC: ${{ matrix.compiler.cc }}
+          CXX: ${{ matrix.compiler.cxx }}
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO=OFF \
+            -DVPX_WARNINGS_AS_ERRORS=ON
+
+      - name: Build VanPrismX & Validate Slang Shaders
+        run: cmake --build build
+
+      - name: Verify Lavapipe ICD & Validation Layer Discovery
+        env:
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: vulkaninfo --summary
+
+      - name: Run Windowed Smoke Test (xvfb + Lavapipe + Validation + SyncVal)
+        env:
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: |
+          timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./build/VanPrismX --smoke-frames 3 --require-validation --sync-val
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload vanprismx.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanprismx-log-linux-${{ matrix.compiler.name }}
+          path: vanprismx.log
+          if-no-files-found: ignore
+
+  windows-build-and-smoke:
+    name: Windows (MSVC x64)
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Install Vulkan SDK (Headers, Loader, Validation Layers, SPIRV-Tools, Slang)
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkan-version: ${{ env.VULKAN_SDK_VERSION }}
+          vulkan-components: Vulkan-Headers, Vulkan-Loader, Vulkan-ValidationLayers, SPIRV-Tools, slang
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .fetchcontent
+          key: windows-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            windows-fetchcontent-
+
+      - name: Configure CMake (RelWithDebInfo, /WX, Ninja + MSVC cl.exe)
+        run: |
+          cmake -B build -S . -G Ninja `
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO=OFF `
+            -DVPX_WARNINGS_AS_ERRORS=ON
+
+      - name: Build VanPrismX & Validate Slang Shaders
+        run: cmake --build build
+
+      - name: Cache Windows Mesa Lavapipe
+        id: cache-mesa
+        uses: actions/cache@v4
+        with:
+          path: .mesa
+          key: windows-mesa-lavapipe-${{ env.MESA_WIN_VERSION }}
+
+      - name: Download & Extract Windows Mesa Lavapipe
+        if: steps.cache-mesa.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".mesa" | Out-Null
+          $url = "https://github.com/pal1000/mesa-dist-win/releases/download/${{ env.MESA_WIN_VERSION }}/mesa3d-${{ env.MESA_WIN_VERSION }}-release-msvc.7z"
+          curl.exe -fSL -o ".mesa/mesa.7z" $url
+          7z x ".mesa/mesa.7z" -o".mesa" -y | Out-Null
+          Remove-Item ".mesa/mesa.7z" -Force
+
+      - name: Verify Lavapipe ICD & Validation Layer Discovery
+        shell: pwsh
+        env:
+          VK_DRIVER_FILES: ${{ github.workspace }}\.mesa\x64\lvp_icd.x86_64.json
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}\Bin
+        run: vulkaninfo --summary
+
+      - name: Run Windowed Smoke Test (Win32 Desktop + Lavapipe + Validation + SyncVal)
+        shell: pwsh
+        env:
+          VK_DRIVER_FILES: ${{ github.workspace }}\.mesa\x64\lvp_icd.x86_64.json
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}\Bin
+        run: |
+          .\build\VanPrismX.exe --smoke-frames 3 --require-validation --sync-val
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload vanprismx.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanprismx-log-windows-msvc
+          path: vanprismx.log
+          if-no-files-found: ignore

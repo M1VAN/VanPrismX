@@ -4,11 +4,13 @@
 #include <volk.h>
 
 #include "core/platform/window.h"
+#include "rhi/vulkan/validation.h"
 
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #include <vk_mem_alloc.h>
 
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -21,6 +23,7 @@ namespace vpx::rhi {
 enum class ContextError : uint8_t {
     VolkInitFailed,
     InstanceCreationFailed,
+    ValidationLayerMissing,
     DebugMessengerFailed,
     SurfaceCreationFailed,
     NoSuitableGpuFound,
@@ -34,6 +37,10 @@ struct ContextCreateInfo {
     const core::Window* window = nullptr;
     std::string_view appName = "VanPrismX Engine";
     bool enableValidationLayers = true;
+    bool forceValidationInRelease = false;
+    bool requireValidationLayers = false;
+    bool enableSyncValidation = false;
+    std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
 
 struct QueueFamilyIndices {
@@ -88,27 +95,22 @@ public:
 
     [[nodiscard]] const QueueFamilyIndices& GetQueueFamilies() const noexcept { return m_queueFamilies; }
     [[nodiscard]] const GpuDeviceInfo& GetGpuInfo() const noexcept { return m_gpuInfo; }
+    [[nodiscard]] uint32_t GetValidationErrorCount() const noexcept {
+        return m_validation.GetErrorCount();
+    }
 
 private:
     Context() = default; // Private constructor: Enforces Factory Pattern via Create()
 
     std::expected<void, ContextError> InitInternal(const ContextCreateInfo& info) noexcept;
-    bool CreateInstance(const ContextCreateInfo& info) noexcept;
-    bool SetupDebugMessenger() noexcept;
+    [[nodiscard]] std::expected<void, ContextError> CreateInstance(const ContextCreateInfo& info) noexcept;
     bool CreateSurface(const core::Window& window) noexcept;
     bool SelectPhysicalDevice() noexcept;
     QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device) noexcept;
     bool CreateLogicalDevice() noexcept;
     bool InitAllocator() noexcept;
 
-    static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
-        VkDebugUtilsMessageSeverityFlagBitsEXT severity,
-        VkDebugUtilsMessageTypeFlagsEXT type,
-        const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
-        void* userData) noexcept;
-
     VkInstance m_instance = VK_NULL_HANDLE;
-    VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
@@ -122,7 +124,7 @@ private:
     VkQueue m_computeQueue  = VK_NULL_HANDLE;
     VkQueue m_transferQueue = VK_NULL_HANDLE;
 
-    bool m_validationEnabled = false;
+    ValidationLayer m_validation;
 };
 
 } // End of namespace vpx::rhi

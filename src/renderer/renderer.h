@@ -7,9 +7,9 @@
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
-#include "rhi/resources/buffer.h"
 #include "renderer/scene/camera.h"
-#include "renderer/scene/meshlet_model.h""
+#include "renderer/scene/meshlet_model.h"
+#include "renderer/scene/meshlet_culler.h"
 #include "renderer/passes/resolve_pass.h"
 #include "renderer/targets/visibility_buffer.h"
 #include "renderer/targets/hdr_color_buffer.h"
@@ -21,6 +21,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <atomic>
 #include <expected>
 #include <memory>
 #include <string_view>
@@ -46,20 +47,11 @@ struct RendererCreateInfo {
     std::string_view appName = "VanPrismX Engine";
     bool vsync = true;
     bool enableValidationLayers = true;
+    bool forceValidationInRelease = false;
+    bool requireValidationLayers = false;
+    bool enableSyncValidation = false;
+    std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
-
-// 112 bytes: CPU-written, GPU Read-Only
-struct alignas(16) GpuCullingParams {
-    glm::vec4 frustumPlanes[6]; // 96 bytes
-    glm::vec4 cameraPos;        // 16 bytes
-};
-static_assert(sizeof(GpuCullingParams) == 112, "GpuCullingParams must be exactly 112 bytes");
-
-// Target for atomic increments (and future indirect draw commands)
-struct alignas(4) GpuCullingOutputs {
-    uint32_t visibleMeshlets = 0; // 4 bytes
-};
-static_assert(sizeof(GpuCullingOutputs) == 4, "GpuCullingOutputs must be exactly 4 bytes");
 
 class Renderer final {
 private:
@@ -119,18 +111,11 @@ private:
     void HandleResize(uint32_t width, uint32_t height) noexcept;
 
     void UpdateTimings() noexcept;
-    void ReadbackTelemetry(uint32_t frameIndex) noexcept;
     void UpdateCameraAndUi(float deltaTime) noexcept;
-
-    [[nodiscard]] MeshletPushConstants PrepareCullingAndConstants(
-        VkCommandBuffer cmd,
-        uint32_t frameIndex,
-        const glm::mat4& mvp,
-        const glm::mat4& model
-    ) noexcept;
 
     void RecordRenderPasses(
         VkCommandBuffer cmd,
+        uint32_t frameIndex,
         uint32_t imageIndex,
         const MeshletPushConstants& pushConstants
     ) noexcept;
@@ -149,19 +134,13 @@ private:
     std::unique_ptr<ui::ImGuiLayer> m_imguiLayer;
     TracyVkCtx m_tracyGpuCtx = nullptr;
 
-    // GPU Meshlet BDA Buffers
+    // Scene & GPU-Driven Culling
     std::unique_ptr<MeshletModel> m_model;
+    std::unique_ptr<MeshletCuller> m_culler;
 
-    // GPU Culling Buffers & Telemetry
-    std::unique_ptr<rhi::Buffer> m_cullingParamsBuffer;
-    std::unique_ptr<rhi::Buffer> m_cullingOutputBuffer;
+    // Render Targets
     std::unique_ptr<VisibilityBuffer> m_visibilityBuffer;
     std::unique_ptr<HdrColorBuffer> m_hdrSceneColor;
-    bool m_enableFrustumCulling = true;
-    bool m_enableConeCulling = true;
-    bool m_freezeCullingView = false;
-    GpuCullingParams m_frozenCullingParams{};
-    uint32_t m_visibleMeshlets = 0;
     uint32_t m_debugMode = 0; // 0: Shaded, 1: Clusters, 2: Normals, 3: Barycentrics
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24

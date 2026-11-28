@@ -25,16 +25,14 @@ struct alignas(16) Meshlet {
 };
 static_assert(sizeof(Meshlet) == 16, "Meshlet descriptor must be 16 bytes");
 
-// 3. Meshlet Bounding Sphere & Normal Cone (48 bytes, 16-byte aligned)
+// 3. Meshlet Bounding Sphere & Normal Cone (32 bytes, 16-byte aligned)
 struct alignas(16) MeshletBounds {
     float center[3];   // Bounding sphere center (x, y, z)
     float radius;      // Bounding sphere radius (r)
-    float coneApex[3]; // Normal cone apex (x, y, z)
-    float coneCutoff;  // cos(angle/2) for backface cone culling
     float coneAxis[3]; // Normal cone direction (x, y, z)
-    float padding;     // Padding to 48 bytes (multiple of 16)
+    float coneCutoff;  // cos(angle/2) for backface cone culling
 };
-static_assert(sizeof(MeshletBounds) == 48, "MeshletBounds must be 48 bytes");
+static_assert(sizeof(MeshletBounds) == 32, "MeshletBounds must be 32 bytes");
 
 // 4. Data-Oriented Meshlet Container
 struct MeshletData {
@@ -49,7 +47,7 @@ struct MeshletData {
 class MeshletBuilder final {
 public:
     [[nodiscard]] static MeshletData BuildMeshlets(
-    std::span<const MeshVertex> vertices,
+    std::vector<MeshVertex>&& vertices,
     std::span<const uint32_t> indices,
     size_t maxVertices = k_MaxMeshletVertices,
     size_t maxTriangles = k_MaxMeshletTriangles,

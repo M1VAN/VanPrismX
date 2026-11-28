@@ -1,0 +1,182 @@
+#include "rhi/vulkan/validation.h"
+#include "core/logging.h"
+
+#include <cstring>
+#include <utility>
+
+namespace vpx::rhi {
+
+namespace {
+
+constexpr const char* k_ValidationLayerName = "VK_LAYER_KHRONOS_validation";
+constexpr VkBool32 k_VkTrue = VK_TRUE;
+
+[[nodiscard]] bool HasValidationLayer() noexcept {
+    uint32_t layerCount = 0;
+    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    std::vector<VkLayerProperties> availableLayers(layerCount);
+    vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+    for (const auto& layer : availableLayers) {
+        if (std::strcmp(layer.layerName, k_ValidationLayerName) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool HasInstanceExtension(const char* extensionName) noexcept {
+    uint32_t extCount = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> availableExts(extCount);
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
+    for (const auto& ext : availableExts) {
+        if (std::strcmp(ext.extensionName, extensionName) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+std::string_view ValidationErrorToString(ValidationError error) noexcept {
+    switch (error) {
+        case ValidationError::LayerMissing:            return "Requested Vulkan Validation Layer Not Found";
+        case ValidationError::MessengerCreationFailed: return "VkDebugUtilsMessengerEXT Setup Failed";
+    }
+    return "Unknown Validation Error";
+}
+
+ValidationLayer::ValidationLayer(ValidationLayer&& other) noexcept
+    : m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
+    , m_state(std::move(other.m_state))
+    , m_enabled(std::exchange(other.m_enabled, false))
+    , m_syncValidationEnabled(std::exchange(other.m_syncValidationEnabled, false)) {}
+
+ValidationLayer& ValidationLayer::operator=(ValidationLayer&& other) noexcept {
+    if (this != &other) {
+        m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
+        m_state = std::move(other.m_state);
+        m_enabled = std::exchange(other.m_enabled, false);
+        m_syncValidationEnabled = std::exchange(other.m_syncValidationEnabled, false);
+    }
+    return *this;
+}
+
+std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
+    const ValidationConfig& config,
+    std::vector<const char*>& outExtensions,
+    std::vector<const char*>& outLayers,
+    ValidationInstanceChain& outChain
+) noexcept {
+    m_state = std::make_unique<DebugCallbackState>();
+    m_state->externalErrors = config.externalErrorCounter;
+    m_syncValidationEnabled = false;
+    outChain.pNext = nullptr;
+
+#ifndef NDEBUG
+    m_enabled = config.enableValidationLayers;
+#else
+    m_enabled = config.forceValidationInRelease ? config.enableValidationLayers : false;
+#endif
+
+    if (!m_enabled) {
+        return {};
+    }
+
+    if (!HasValidationLayer()) {
+        m_enabled = false;
+        if (config.requireValidationLayers) {
+            VPX_LOG_FATAL(RHI, "VK_LAYER_KHRONOS_validation is required but not installed.");
+            return std::unexpected(ValidationError::LayerMissing);
+        }
+        VPX_LOG_WARN(RHI, "VK_LAYER_KHRONOS_validation requested but not installed. Disabling validation layers.");
+        return {};
+    }
+
+    outExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    outLayers.push_back(k_ValidationLayerName);
+
+    outChain.debugMessengerInfo = BuildMessengerCreateInfo();
+    outChain.pNext = &outChain.debugMessengerInfo;
+
+    if (config.enableSyncValidation && HasInstanceExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+        outChain.syncValSettings = {{
+            { k_ValidationLayerName, "validate_sync",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
+            { k_ValidationLayerName, "syncval_full_validation",           VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
+            { k_ValidationLayerName, "syncval_shader_accesses_heuristic", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
+            { k_ValidationLayerName, "thread_safety",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue }
+        }};
+        outChain.layerSettingsInfo = VkLayerSettingsCreateInfoEXT{
+            .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
+            .pNext = &outChain.debugMessengerInfo,
+            .settingCount = static_cast<uint32_t>(outChain.syncValSettings.size()),
+            .pSettings = outChain.syncValSettings.data()
+        };
+        outExtensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+        outChain.pNext = &outChain.layerSettingsInfo;
+        m_syncValidationEnabled = true;
+        VPX_LOG_INFO(RHI, "Vulkan Synchronization Validation (SyncVal) enabled via VK_EXT_layer_settings");
+    }
+
+    return {};
+}
+
+std::expected<void, ValidationError> ValidationLayer::CreateMessenger(VkInstance instance) noexcept {
+    if (!m_enabled || instance == VK_NULL_HANDLE) {
+        return {};
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT debugInfo = BuildMessengerCreateInfo();
+    VkResult res = vkCreateDebugUtilsMessengerEXT(instance, &debugInfo, nullptr, &m_debugMessenger);
+    if (res != VK_SUCCESS) {
+        return std::unexpected(ValidationError::MessengerCreationFailed);
+    }
+    return {};
+}
+
+void ValidationLayer::DestroyMessenger(VkInstance instance) noexcept {
+    if (m_debugMessenger != VK_NULL_HANDLE && instance != VK_NULL_HANDLE) {
+        vkDestroyDebugUtilsMessengerEXT(instance, m_debugMessenger, nullptr);
+        m_debugMessenger = VK_NULL_HANDLE;
+    }
+}
+
+VkDebugUtilsMessengerCreateInfoEXT ValidationLayer::BuildMessengerCreateInfo() const noexcept {
+    return VkDebugUtilsMessengerCreateInfoEXT{
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+        .pfnUserCallback = DebugCallback,
+        .pUserData = m_state.get()
+    };
+}
+
+VKAPI_ATTR VkBool32 VKAPI_CALL ValidationLayer::DebugCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT type,
+    const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
+    void* userData) noexcept {
+
+    (void)type;
+
+    if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        VPX_LOG_ERROR(RHI, "[Vulkan Validation] {}", callbackData->pMessage);
+        if (userData != nullptr) {
+            auto* state = static_cast<DebugCallbackState*>(userData);
+            state->localErrors.fetch_add(1, std::memory_order_relaxed);
+            if (state->externalErrors != nullptr) {
+                state->externalErrors->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+        VPX_LOG_WARN(RHI, "[Vulkan Validation] {}", callbackData->pMessage);
+    }
+
+    return VK_FALSE;
+}
+
+} // End of namespace vpx::rhi

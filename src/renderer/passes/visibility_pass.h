@@ -49,6 +49,14 @@ struct VisibilityPassParams {
     VkExtent2D screenExtent{ 0, 0 };
     MeshletPushConstants pushConstants{};
     TracyVkCtx gpuProfileCtx = nullptr;
+
+    // GPU-Driven Indirect Drawing parameters
+    VkBuffer indirectBuffer = VK_NULL_HANDLE;
+    VkDeviceSize indirectOffset = 0;
+    VkBuffer countBuffer = VK_NULL_HANDLE;
+    VkDeviceSize countOffset = 0;
+    uint32_t maxDrawCount = 1;
+    uint32_t stride = sizeof(VkDrawMeshTasksIndirectCommandEXT);
 };
 
 struct VisibilityPassCreateInfo {

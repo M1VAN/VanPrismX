@@ -45,10 +45,6 @@ struct GltfModel {
     std::vector<GltfMesh> meshes;
     std::vector<GltfNode> nodes;    // Flattened scene instances
     std::vector<int32_t> rootNodes; // Root node indices
-
-    // Model Bounding Volume
-    float boundingSphereCenter[3] = { 0.0f, 0.0f, 0.0f };
-    float boundingSphereRadius = 1.0f;
 };
 
 class GltfLoader final {

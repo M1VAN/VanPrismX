@@ -19,8 +19,9 @@ static std::chrono::steady_clock::time_point g_engineStartTime;
 
 // Ring Buffer Data (Lock-free Push)
 alignas(64) static LogSlot g_ringBuffer[k_LogRingBufferCapacity];
-static std::atomic<uint64_t> g_writeIndex{0};
-static std::atomic<uint64_t> g_readIndex{0};
+alignas(64) static std::atomic<uint64_t> g_writeIndex{0};
+alignas(64) static std::atomic<uint64_t> g_readIndex{0};
+alignas(64) static std::atomic<uint64_t> g_slotCommitted[k_LogRingBufferCapacity]{};
 
 // Sinks & Synchronization
 static std::vector<std::unique_ptr<ILogSink>> g_sinks;
@@ -167,6 +168,9 @@ void InitLogging(std::string_view logFilePath) {
     g_engineStartTime = std::chrono::steady_clock::now();
     g_writeIndex.store(0, std::memory_order_relaxed);
     g_readIndex.store(0, std::memory_order_relaxed);
+    for (auto& committed : g_slotCommitted) {
+        committed.store(0, std::memory_order_relaxed);
+    }
 
     {
         std::lock_guard<std::mutex> lock(g_sinkMutex);
@@ -185,11 +189,11 @@ void RegisterSink(std::unique_ptr<ILogSink> sink) {
     g_sinks.push_back(std::move(sink));
 }
 
-void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t line, std::string_view formattedMsg) {
+LogSlot& AcquireLogSlot(LogLevel level, LogCategory category, const char* file, uint32_t line, uint64_t& outWriteIdx) noexcept {
     auto now = std::chrono::steady_clock::now();
     uint64_t elapsedNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_engineStartTime).count());
-    uint64_t writeIdx = g_writeIndex.fetch_add(1, std::memory_order_relaxed);
-    uint64_t slotIdx = writeIdx % k_LogRingBufferCapacity;
+    outWriteIdx = g_writeIndex.fetch_add(1, std::memory_order_relaxed);
+    uint64_t slotIdx = outWriteIdx % k_LogRingBufferCapacity;
 
     LogSlot& slot = g_ringBuffer[slotIdx];
     slot.timestampNs = elapsedNs;
@@ -206,10 +210,11 @@ void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t
         slot.fileName[0] = '\0';
     }
 
-    // Copy formatted message
-    size_t msgLen = std::min(formattedMsg.size(), sizeof(slot.message) - 1);
-    std::memcpy(slot.message, formattedMsg.data(), msgLen);
-    slot.message[msgLen] = '\0';
+    return slot;
+}
+
+void CommitLogSlot(uint64_t writeIdx, LogLevel level) noexcept {
+    g_slotCommitted[writeIdx % k_LogRingBufferCapacity].store(writeIdx + 1, std::memory_order_release);
 
     // Synchronous Auto-Flush for WARN, ERROR, FATAL
     if (level >= LogLevel::Warn) {
@@ -218,6 +223,7 @@ void PushLogRaw(LogLevel level, LogCategory category, const char* file, uint32_t
         g_workerCv.notify_one();
     }
 }
+
 
 void FlushLogging() {
     std::lock_guard<std::mutex> flushLock(g_flushMutex);
@@ -237,6 +243,10 @@ void FlushLogging() {
 
     while (readIdx < writeIdx) {
         uint64_t slotIdx = readIdx % k_LogRingBufferCapacity;
+        if (g_slotCommitted[slotIdx].load(std::memory_order_acquire) != readIdx + 1) {
+            break; // Producer is still formatting this slot in-place
+        }
+
         const LogSlot& slot = g_ringBuffer[slotIdx];
 
         LogEvent event{
