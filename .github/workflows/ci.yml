@@ -103,6 +103,7 @@ jobs:
         run: |
           cmake -B build -S . -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
             -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
