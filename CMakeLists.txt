@@ -218,6 +218,7 @@ target_compile_options(vpx_core PUBLIC
     >
 )
 target_compile_definitions(vpx_core PUBLIC
+    GLFW_INCLUDE_NONE
     $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN NOMINMAX>
     $<$<CXX_COMPILER_ID:MSVC>:_HAS_EXCEPTIONS=0>
 )

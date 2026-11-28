@@ -3,8 +3,6 @@
 #include "rhi/vulkan/vk_check.h"
 
 #include <volk.h>
-
-#define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
 
