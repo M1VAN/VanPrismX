@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "output_dir": "assets/downloaded",
+  "assets": [
+    {
+      "name": "bistro",
+      "url": "https://github.com/M1VAN/VanPrismX/releases/download/assets-v1/bistro.zip",
+      "sha256": "e325209861d5366c4802277ebb5489b9f5e357e501eb560cc143525eaa44e5d5",
+      "license": "CC-BY-4.0 (Amazon Lumberyard)"
+    },
+    {
+      "name": "ABeautifulGame",
+      "url": "https://github.com/M1VAN/VanPrismX/releases/download/assets-v1/ABeautifulGame.zip",
+      "sha256": "d0013d44ac6a7b86197042e289dc64bcac34151880cdf1afbedeb54a324d5815",
+      "license": "CC0-1.0 (Khronos glTF-Sample-Assets)"
+    }
+  ]
+}

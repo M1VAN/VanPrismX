@@ -256,7 +256,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_blitPass = std::move(blitPassRes.value());
 
-    auto modelRes = MeshletModel::LoadFromFile(*m_context, "src/assets/models/bistro.gltf");
+    auto modelRes = MeshletModel::LoadFromFile(*m_context, "assets/models/DragonDispersion.gltf");
     if (!modelRes.has_value()) {
         VPX_LOG_FATAL(Render, "Failed to load model: {}", MeshletModelErrorToString(modelRes.error()));
         return std::unexpected(RendererError::InitializationFailed);

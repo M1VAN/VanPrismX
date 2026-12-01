@@ -314,3 +314,14 @@ add_executable(VanPrismX
     src/app/cli_options.cpp
 )
 target_link_libraries(VanPrismX PRIVATE vpx_renderer vpx_ui vpx_rhi vpx_core)
+
+# 7. Optional External Asset Fetcher Target
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_custom_target(fetch_assets
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/fetch_assets.py"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Fetching external VanPrismX test scenes (manifest.json)..."
+        USES_TERMINAL
+    )
+endif()

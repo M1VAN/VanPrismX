@@ -1,7 +1,7 @@
 # VanPrismX — .gitignore
 
 # ============================================================
-# AI Assistant Configuration (HIDDEN from users)
+# AI Assistant Configuration
 # ============================================================
 GEMINI.md
 .gemini/
@@ -55,6 +55,17 @@ Desktop.ini
 # ============================================================
 # third_party libraries are git submodules; their build artifacts
 # may land inside build/ but we don't ignore the submodule dirs themselves.
+
+# ============================================================
+# Downloaded External Assets (fetched via tools/fetch_assets.py)
+# ============================================================
+assets/downloaded/
+
+# ============================================================
+# Runtime / Logs
+# ============================================================
+*.log
+imgui.ini
 
 # ============================================================
 # Profiling / Debug Dumps
