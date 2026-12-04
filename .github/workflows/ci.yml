@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   MESA_WIN_VERSION: "25.0.0"
   SCCACHE_GHA_ENABLED: "true"
