@@ -20,6 +20,7 @@ namespace vpx::profile_color {
     #define VPX_PROFILE_ZONE_COLOR(name, color) ZoneScopedNC(name, color)
     #define VPX_PROFILE_ALLOC(ptr, size)        TracyAlloc(ptr, size)
     #define VPX_PROFILE_FREE(ptr)               TracyFree(ptr)
+    #define VPX_PROFILE_THREAD_NAME(name)       tracy::SetThreadName(name)
 #else
     #define VPX_PROFILE_FRAME(name)             (void)0
     #define VPX_PROFILE_FRAME_END()             (void)0
@@ -28,4 +29,5 @@ namespace vpx::profile_color {
     #define VPX_PROFILE_ZONE_COLOR(name, color) (void)0
     #define VPX_PROFILE_ALLOC(ptr, size)        (void)0
     #define VPX_PROFILE_FREE(ptr)               (void)0
+    #define VPX_PROFILE_THREAD_NAME(name)       (void)(name)
 #endif
