@@ -1,6 +1,6 @@
 #pragma once
 
-//#include <type_traits>
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <algorithm>
@@ -10,7 +10,7 @@
 
 namespace vpx::core {
 
-static constexpr size_t k_MaxLogMessageSize = 504;
+static constexpr size_t k_MaxLogMessageSize = 496;
 static constexpr size_t k_MaxLogFileNameSize = 58;
 static constexpr size_t k_LogRingBufferCapacity = 1024;
 
@@ -34,16 +34,19 @@ enum class LogCategory : uint8_t {
 };
 
 struct alignas(64) LogSlot {
-    uint64_t timestampNs; // Relative to engine start time
-    uint32_t line;
-    LogLevel level;
-    LogCategory category;
-    char fileName[k_MaxLogFileNameSize];
-    char message[k_MaxLogMessageSize];
+    std::atomic<uint64_t> committed{0};       // Offset 0  (8 B)
+    uint64_t timestampNs{0};                  // Offset 8  (8 B)
+    uint32_t line{0};                         // Offset 16 (4 B)
+    LogLevel level{LogLevel::Info};           // Offset 20 (1 B)
+    LogCategory category{LogCategory::Core};  // Offset 21 (1 B)
+    char fileName[k_MaxLogFileNameSize]{};    // Offset 22 (58 B)
+    char message[k_MaxLogMessageSize]{};      // Offset 80 (496 B)
 };
 
-static_assert(sizeof(LogSlot) == 576, "LogSlot size is wrong!");
+static_assert(sizeof(LogSlot) == 576, "LogSlot size must remain 576 bytes (9 cache lines)");
 static_assert(sizeof(LogSlot) % 64 == 0, "LogSlot must be cache-line aligned");
+static_assert(offsetof(LogSlot, committed) == 0, "LogSlot::committed must be at offset 0");
+static_assert(offsetof(LogSlot, message) == 80, "LogSlot::message must start at offset 80");
 
 struct LogEvent {
     std::string_view message;
@@ -79,7 +82,7 @@ inline void LogHelper(LogLevel level, LogCategory category,
     LogSlot& slot = AcquireLogSlot(level, category, file, line, writeIdx);
     auto result = std::format_to_n(slot.message, k_MaxLogMessageSize - 1, fmt, std::forward<Args>(args)...);
 
-    // Prevents result.size exeed buffer size(504 bytes)
+    // Prevents result.size exceeding buffer size (k_MaxLogMessageSize bytes)
     size_t lengthWritten = std::min(static_cast<size_t>(result.size), k_MaxLogMessageSize - 1);
     slot.message[lengthWritten] = '\0';
     CommitLogSlot(writeIdx, level);

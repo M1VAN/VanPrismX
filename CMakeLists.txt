@@ -127,6 +127,19 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(glm)
 
+# 10. enkiTS (Lightweight C++ Work-Stealing Task Scheduler)
+set(ENKITS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ENKITS_BUILD_C_INTERFACE OFF CACHE BOOL "" FORCE)
+set(ENKITS_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENKITS_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    enkiTS
+    GIT_REPOSITORY https://github.com/dougbinks/enkiTS.git
+    GIT_TAG        v1.12
+    SYSTEM
+)
+FetchContent_MakeAvailable(enkiTS)
+
 # ============================================================
 # Slang Shader Compiler Target & SPIR-V Validation Target
 # ============================================================
@@ -186,6 +199,7 @@ add_custom_target(vpx_shaders ALL
 add_library(vpx_core STATIC
     src/core/logging.cpp
     src/core/platform/window.cpp
+    src/core/threading/job_system.cpp
 )
 target_include_directories(vpx_core PUBLIC
     src
@@ -222,10 +236,13 @@ target_compile_definitions(vpx_core PUBLIC
     $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN NOMINMAX>
     $<$<CXX_COMPILER_ID:MSVC>:_HAS_EXCEPTIONS=0>
 )
-target_link_libraries(vpx_core PUBLIC
-    glfw
-    Vulkan::Headers
-    glm::glm-header-only
+target_link_libraries(vpx_core
+    PUBLIC
+        glfw
+        Vulkan::Headers
+        glm::glm-header-only
+    PRIVATE
+        enkiTS
 )
 
 

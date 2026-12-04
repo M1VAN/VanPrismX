@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -18,10 +19,9 @@ namespace {
 static std::chrono::steady_clock::time_point g_engineStartTime;
 
 // Ring Buffer Data (Lock-free Push)
-alignas(64) static LogSlot g_ringBuffer[k_LogRingBufferCapacity];
-alignas(64) static std::atomic<uint64_t> g_writeIndex{0};
-alignas(64) static std::atomic<uint64_t> g_readIndex{0};
-alignas(64) static std::atomic<uint64_t> g_slotCommitted[k_LogRingBufferCapacity]{};
+alignas(64)  static LogSlot g_ringBuffer[k_LogRingBufferCapacity];
+alignas(128) static std::atomic<uint64_t> g_writeIndex{0};
+alignas(128) static std::atomic<uint64_t> g_readIndex{0};
 
 // Sinks & Synchronization
 static std::vector<std::unique_ptr<ILogSink>> g_sinks;
@@ -111,7 +111,7 @@ private:
 class FileSink final : public ILogSink {
 public:
     explicit FileSink(std::string_view logFilePath) {
-        m_file.open(logFilePath.data(), std::ios::out | std::ios::trunc);
+        m_file.open(std::filesystem::path(logFilePath), std::ios::out | std::ios::trunc);
         if (m_file.is_open()) {
             m_file << "=== VanPrismX Engine Log Started===\n";
             m_file.flush();
@@ -168,8 +168,8 @@ void InitLogging(std::string_view logFilePath) {
     g_engineStartTime = std::chrono::steady_clock::now();
     g_writeIndex.store(0, std::memory_order_relaxed);
     g_readIndex.store(0, std::memory_order_relaxed);
-    for (auto& committed : g_slotCommitted) {
-        committed.store(0, std::memory_order_relaxed);
+    for (auto& slot : g_ringBuffer) {
+        slot.committed.store(0, std::memory_order_relaxed);
     }
 
     {
@@ -214,7 +214,7 @@ LogSlot& AcquireLogSlot(LogLevel level, LogCategory category, const char* file, 
 }
 
 void CommitLogSlot(uint64_t writeIdx, LogLevel level) noexcept {
-    g_slotCommitted[writeIdx % k_LogRingBufferCapacity].store(writeIdx + 1, std::memory_order_release);
+    g_ringBuffer[writeIdx % k_LogRingBufferCapacity].committed.store(writeIdx + 1, std::memory_order_release);
 
     // Synchronous Auto-Flush for WARN, ERROR, FATAL
     if (level >= LogLevel::Warn) {
@@ -243,7 +243,7 @@ void FlushLogging() {
 
     while (readIdx < writeIdx) {
         uint64_t slotIdx = readIdx % k_LogRingBufferCapacity;
-        if (g_slotCommitted[slotIdx].load(std::memory_order_acquire) != readIdx + 1) {
+        if (g_ringBuffer[slotIdx].committed.load(std::memory_order_acquire) != readIdx + 1) {
             break; // Producer is still formatting this slot in-place
         }
 
