@@ -5,6 +5,7 @@
 #include "core/platform/window.h"
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/frame_data.h"
+#include "rhi/vulkan/transfer_manager.h"
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
 #include "renderer/scene/camera.h"
@@ -21,10 +22,17 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <array>
 #include <atomic>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <string_view>
+#include <vector>
+
+namespace vpx::core {
+class JobSystem;
+} // namespace vpx::core
 
 namespace vpx::renderer {
 
@@ -44,6 +52,7 @@ enum class RendererError : uint8_t {
 
 struct RendererCreateInfo {
     const core::Window* window = nullptr;
+    core::JobSystem* jobSystem = nullptr;
     std::string_view appName = "VanPrismX Engine";
     bool vsync = true;
     bool enableValidationLayers = true;
@@ -59,7 +68,7 @@ private:
 
 public:
     explicit Renderer(PrivateToken) noexcept;
-    ~Renderer() { Shutdown(); }
+    ~Renderer();
 
     // Move-only  RAII semantics
     Renderer(const Renderer&) = delete;
@@ -76,6 +85,9 @@ public:
 
     // Frame Execution Loop (Returns true = rendered, false = skipped/minimized)
     [[nodiscard]] std::expected<bool, RendererError> DrawFrame() noexcept;
+
+    // Non-blocking 4-stage async model load (I/O parse -> parallel meshlet bake -> DMA -> graphics acquire/swap)
+    void RequestModelLoadAsync(const std::filesystem::path& gltfPath) noexcept;
 
     // Window Resize Notification
     void OnResize(uint32_t width, uint32_t height) noexcept;
@@ -123,10 +135,12 @@ private:
     Camera m_camera;
 
     const core::Window* m_window = nullptr;
+    core::JobSystem* m_jobSystem = nullptr;
 
     std::unique_ptr<rhi::Context> m_context;
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
+    std::unique_ptr<rhi::TransferManager> m_transferManager;
     std::unique_ptr<VisibilityPass> m_visibilityPass;
     std::unique_ptr<ResolvePass> m_resolvePass;
     std::unique_ptr<BlitPass> m_blitPass;
@@ -136,6 +150,12 @@ private:
 
     // Scene & GPU-Driven Culling
     std::unique_ptr<MeshletModel> m_model;
+    std::array<std::unique_ptr<MeshletModel>, rhi::k_MaxFramesInFlight> m_retiredModels;
+    std::vector<VkBuffer> m_pendingAcquireBuffers;
+
+    struct AsyncLoadState;
+    std::unique_ptr<AsyncLoadState> m_asyncState;
+
     std::unique_ptr<MeshletCuller> m_culler;
 
     // Render Targets

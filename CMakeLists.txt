@@ -139,6 +139,10 @@ FetchContent_Declare(
     SYSTEM
 )
 FetchContent_MakeAvailable(enkiTS)
+target_compile_options(enkiTS PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-fno-exceptions -fno-rtti>
+    $<$<CXX_COMPILER_ID:MSVC>:/EHs-c- /GR->
+)
 
 # ============================================================
 # Slang Shader Compiler Target & SPIR-V Validation Target
@@ -252,6 +256,7 @@ add_library(vpx_rhi STATIC
     src/rhi/vulkan/validation.cpp
     src/rhi/vulkan/swapchain.cpp
     src/rhi/vulkan/frame_data.cpp
+    src/rhi/vulkan/transfer_manager.cpp
     src/rhi/pipeline/pipeline.cpp
     src/rhi/pipeline/compute_pipeline.cpp
     src/rhi/resources/buffer.cpp

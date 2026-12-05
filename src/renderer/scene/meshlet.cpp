@@ -1,6 +1,7 @@
 #include "renderer/scene/meshlet.h"
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "core/threading/job_system.h"
 
 #include <meshoptimizer.h>
 #include <cmath>
@@ -13,12 +14,14 @@ MeshletData MeshletBuilder::BuildMeshlets(
     std::span<const uint32_t> indices,
     size_t maxVertices,
     size_t maxTriangles,
-    float coneWeight
+    float coneWeight,
+    core::JobSystem* jobSystem,
+    bool logSummary
 ) noexcept {
     VPX_PROFILE_ZONE_COLOR("MeshletBuilder::BuildMeshlets", ::vpx::profile_color::Pipeline);
 
     if (vertices.empty() || indices.empty()) {
-        VPX_LOG_WARN(Render, "MeshletBuilder::BuildMeshlets called with empty verte or inder buffer");
+        VPX_LOG_WARN(Render, "MeshletBuilder::BuildMeshlets called with empty vertex or index buffer");
         return {};
     }
 
@@ -49,26 +52,30 @@ MeshletData MeshletBuilder::BuildMeshlets(
         return {};
     }
 
-    // 3. Compact Meshlet Data Arrays
+    // 3. Compact Meshlet Data Arrays (zero-pad tail to preserve 4-byte alignment without over-reading)
     const meshopt_Meshlet& lastMeshlet = localMeshlets[meshletCount - 1];
-    size_t totalMeshletVertices = lastMeshlet.vertex_offset + lastMeshlet.vertex_count;
-    size_t totalMeshletTriangles = lastMeshlet.triangle_offset + ((lastMeshlet.triangle_count * 3 + 3) & ~3);
+    const size_t totalMeshletVertices = lastMeshlet.vertex_offset + lastMeshlet.vertex_count;
+    const size_t rawTriangleBytes = lastMeshlet.triangle_offset + lastMeshlet.triangle_count * 3;
+    const size_t totalMeshletTriangles = (rawTriangleBytes + 3u) & ~3u;
 
     MeshletData outData;
     outData.vertices = std::move(vertices);
     outData.meshletVertices.assign(localMeshletVertices.begin(), localMeshletVertices.begin() + totalMeshletVertices);
-    outData.meshletTriangles.assign(localMeshletTriangles.begin(), localMeshletTriangles.begin() + totalMeshletTriangles);
+    outData.meshletTriangles.assign(localMeshletTriangles.begin(), localMeshletTriangles.begin() + rawTriangleBytes);
+    outData.meshletTriangles.resize(totalMeshletTriangles, 0);
     outData.meshlets.resize(meshletCount);
     outData.bounds.resize(meshletCount);
 
-    // 4. Compute Bounding Spheres and Normal Cones for each Meshlet
-    for (size_t i = 0; i < meshletCount; ++i) {
+    // 4. Optimize intra-meshlet locality in-place & compute bounding spheres / normal cones
+    static_assert(sizeof(uint32_t) == sizeof(unsigned int), "uint32_t must match unsigned int for meshoptimizer");
+    static_assert(sizeof(uint8_t) == sizeof(unsigned char), "uint8_t must match unsigned char for meshoptimizer");
+
+    auto processMeshlet = [&](size_t i) noexcept {
         const auto& src = localMeshlets[i];
 
-        // Optimize internal meshlet locality
         meshopt_optimizeMeshlet(
-            &localMeshletVertices[src.vertex_offset],
-            &localMeshletTriangles[src.triangle_offset],
+            &outData.meshletVertices[src.vertex_offset],
+            &outData.meshletTriangles[src.triangle_offset],
             src.triangle_count,
             src.vertex_count
         );
@@ -81,8 +88,8 @@ MeshletData MeshletBuilder::BuildMeshlets(
         };
 
         meshopt_Bounds b = meshopt_computeMeshletBounds(
-            &localMeshletVertices[src.vertex_offset],
-            &localMeshletTriangles[src.triangle_offset],
+            &outData.meshletVertices[src.vertex_offset],
+            &outData.meshletTriangles[src.triangle_offset],
             src.triangle_count,
             reinterpret_cast<const float*>(outData.vertices.data()),
             outData.vertices.size(),
@@ -95,9 +102,28 @@ MeshletData MeshletBuilder::BuildMeshlets(
             .coneAxis = { b.cone_axis[0], b.cone_axis[1], b.cone_axis[2] },
             .coneCutoff = b.cone_cutoff,
         };
+    };
+
+    if (jobSystem != nullptr && meshletCount >= 256) {
+        jobSystem->ParallelFor(
+            static_cast<uint32_t>(meshletCount),
+            64u,
+            [&](uint32_t start, uint32_t end, uint32_t) noexcept {
+                for (uint32_t i = start; i < end; ++i) {
+                    processMeshlet(i);
+                }
+            }
+        );
+    } else {
+        for (size_t i = 0; i < meshletCount; ++i) {
+            processMeshlet(i);
+        }
     }
 
-    VPX_LOG_INFO(Render, "Built {} meshlet from {} vertices ({} triangles)", meshletCount, outData.vertices.size(), indices.size() / 3);
+    if (logSummary) {
+        VPX_LOG_INFO(Render, "Built {} meshlets from {} vertices ({} triangles)",
+                     meshletCount, outData.vertices.size(), indices.size() / 3);
+    }
     return outData;
 }
 
