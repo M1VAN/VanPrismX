@@ -1,9 +1,27 @@
 #include "renderer.h"
 #include "core/profiler.h"
+#include "core/threading/job_system.h"
 #include "rhi/vulkan/tracy_gpu.h"
 #include "core/logging.h"
 
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <utility>
+
 namespace vpx::renderer {
+
+struct Renderer::AsyncLoadState {
+    struct PendingModelSwap {
+        std::unique_ptr<MeshletModel> model;
+        rhi::TransferReceipt receipt;
+    };
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    uint32_t inFlight = 0;
+    std::optional<PendingModelSwap> pendingSwap;
+};
 
 std::string_view RendererErrorToString(RendererError error) noexcept {
     switch (error) {
@@ -21,12 +39,16 @@ std::string_view RendererErrorToString(RendererError error) noexcept {
 }
 
 Renderer::Renderer(PrivateToken) noexcept {}
+Renderer::~Renderer() { Shutdown(); }
 
 Renderer::Renderer(Renderer&& other) noexcept
-    : m_window(other.m_window)
+    : m_camera(other.m_camera)
+    , m_window(other.m_window)
+    , m_jobSystem(other.m_jobSystem)
     , m_context(std::move(other.m_context))
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
+    , m_transferManager(std::move(other.m_transferManager))
     , m_visibilityPass(std::move(other.m_visibilityPass))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_blitPass(std::move(other.m_blitPass))
@@ -34,6 +56,9 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
     , m_model(std::move(other.m_model))
+    , m_retiredModels(std::move(other.m_retiredModels))
+    , m_pendingAcquireBuffers(std::move(other.m_pendingAcquireBuffers))
+    , m_asyncState(std::move(other.m_asyncState))
     , m_culler(std::move(other.m_culler))
     , m_visibilityBuffer(std::move(other.m_visibilityBuffer))
     , m_hdrSceneColor(std::move(other.m_hdrSceneColor))
@@ -45,6 +70,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_totalTime(other.m_totalTime) {
 
     other.m_window = nullptr;
+    other.m_jobSystem = nullptr;
     other.m_tracyGpuCtx = nullptr;
     other.m_resized = false;
     other.m_totalTime = 0.0f;
@@ -54,10 +80,13 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
         Shutdown(); // Clean up current resources before taking ownership
 
+        m_camera = other.m_camera;
         m_window = other.m_window;
+        m_jobSystem = other.m_jobSystem;
         m_context = std::move(other.m_context);
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
+        m_transferManager = std::move(other.m_transferManager);
         m_visibilityPass = std::move(other.m_visibilityPass);
         m_resolvePass = std::move(other.m_resolvePass);
         m_blitPass = std::move(other.m_blitPass);
@@ -66,6 +95,9 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_tracyGpuCtx = other.m_tracyGpuCtx;
 
         m_model = std::move(other.m_model);
+        m_retiredModels = std::move(other.m_retiredModels);
+        m_pendingAcquireBuffers = std::move(other.m_pendingAcquireBuffers);
+        m_asyncState = std::move(other.m_asyncState);
         m_culler = std::move(other.m_culler);
         m_visibilityBuffer = std::move(other.m_visibilityBuffer);
         m_hdrSceneColor = std::move(other.m_hdrSceneColor);
@@ -78,6 +110,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_totalTime = other.m_totalTime;
 
         other.m_window = nullptr;
+        other.m_jobSystem = nullptr;
         other.m_tracyGpuCtx = nullptr;
         other.m_resized = false;
         other.m_totalTime = 0.0f;
@@ -86,7 +119,13 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
 }
 
 void Renderer::Shutdown() noexcept {
-    if (!m_context && !m_window) return;
+    if (!m_context && !m_window && !m_transferManager) return;
+
+    // 0. Drain any in-flight async I/O model loads BEFORE waiting on GPU or destroying Vulkan handles
+    if (m_asyncState) {
+        std::unique_lock<std::mutex> lock(m_asyncState->mutex);
+        m_asyncState->cv.wait(lock, [this] { return m_asyncState->inFlight == 0; });
+    }
 
     // 1. Wait for GPU to finish all in-flight rendering work first
     if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
@@ -99,9 +138,16 @@ void Renderer::Shutdown() noexcept {
         m_tracyGpuCtx = nullptr;
     }
 
-    // 3. Destroy all GPU Meshlet BDA Buffers (Must happen while VMA allocator is alive)
+    // 3. Destroy all GPU Meshlet BDA Buffers (Must happen while VMA allocator is alive and GPU is idle)
     m_culler.reset();
     m_model.reset();
+    if (m_asyncState) {
+        m_asyncState->pendingSwap.reset();
+    }
+    for (auto& retired : m_retiredModels) {
+        retired.reset();
+    }
+    m_pendingAcquireBuffers.clear();
     m_visibilityBuffer.reset();
     m_hdrSceneColor.reset();
 
@@ -114,20 +160,23 @@ void Renderer::Shutdown() noexcept {
     // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
     m_imguiLayer.reset();
 
-    // 6. Destroy Frame Manager (frees timeline semaphores, command pools, and command buffers)
+    // 6. Destroy Frame Manager & Transfer Manager (frees timeline semaphores, command pools, staging ring)
     m_frameManager.reset();
+    m_transferManager.reset();
 
     // 7. Destroy Swapchain (frees swapchain images, image views, and depth buffers)
     m_swapchain.reset();
 
     // 8. Destroy Context (frees VMA Allocator, VkDevice, Queues, and VkInstance)
     m_context.reset();
+    m_asyncState.reset();
     m_resized = false;
     m_totalTime = 0.0f;
     m_frameTimeMs = 0.0f;
     m_fps = 0.0f;
 
     m_window = nullptr;
+    m_jobSystem = nullptr;
 
     VPX_LOG_INFO(Render, "Renderer shut down successfully");
 }
@@ -150,6 +199,8 @@ Renderer::Create(const RendererCreateInfo& info) noexcept {
 
 std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateInfo& info) noexcept {
     m_window = info.window;
+    m_jobSystem = info.jobSystem;
+    m_asyncState = std::make_unique<AsyncLoadState>();
 
     // Initialize Camera Aspect Ratio from Window
     if (m_window) {
@@ -196,6 +247,14 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         return std::unexpected(RendererError::FrameManagerCreationFailed);
     }
     m_frameManager = std::move(frameManagerResult.value());
+
+    // 3b. Initialize TransferManager (64 MiB ring staging + timeline QFOT)
+    auto transferResult = rhi::TransferManager::Create({ .context = m_context.get() });
+    if (!transferResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create TransferManager: {}", rhi::TransferErrorToString(transferResult.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_transferManager = std::move(transferResult.value());
 
     // Initialize Visibility Pass (Mesh Shader Pipeline)
     auto visPassResult = VisibilityPass::Create(*m_context, {
@@ -256,12 +315,18 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_blitPass = std::move(blitPassRes.value());
 
-    auto modelRes = MeshletModel::LoadFromFile(*m_context, "assets/models/DragonDispersion.gltf");
+    auto modelRes = MeshletModel::LoadFromFile(
+        *m_context,
+        *m_transferManager,
+        "assets/models/DragonDispersion.gltf",
+        m_jobSystem
+    );
     if (!modelRes.has_value()) {
         VPX_LOG_FATAL(Render, "Failed to load model: {}", MeshletModelErrorToString(modelRes.error()));
         return std::unexpected(RendererError::InitializationFailed);
     }
-    m_model = std::move(modelRes.value());
+    m_model = std::move(modelRes->model);
+    m_pendingAcquireBuffers = std::move(modelRes->receipt.buffersNeedingAcquire);
 
     // Auto Frame camera to model bounds
     m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
@@ -340,6 +405,30 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     }
 
     uint32_t currentFrameIndex = m_frameManager->GetCurrentFrameIndex();
+    m_retiredModels[currentFrameIndex].reset();
+
+    if (m_asyncState && m_transferManager) {
+        std::optional<AsyncLoadState::PendingModelSwap> readySwap;
+        {
+            std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+            if (m_asyncState->pendingSwap.has_value() &&
+                m_transferManager->IsComplete(m_asyncState->pendingSwap->receipt.timelineValue)) {
+                readySwap = std::move(m_asyncState->pendingSwap);
+                m_asyncState->pendingSwap.reset();
+            }
+        }
+        if (readySwap.has_value()) {
+            m_retiredModels[currentFrameIndex] = std::move(m_model);
+            m_model = std::move(readySwap->model);
+            m_pendingAcquireBuffers.insert(
+                m_pendingAcquireBuffers.end(),
+                readySwap->receipt.buffersNeedingAcquire.begin(),
+                readySwap->receipt.buffersNeedingAcquire.end()
+            );
+            m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
+        }
+    }
+
     (void)m_culler->ReadbackTelemetry(currentFrameIndex);
 
     float deltaTime = m_frameTimeMs * 0.001f;
@@ -357,6 +446,12 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     } else if (acquireRes != VK_SUCCESS && acquireRes != VK_SUBOPTIMAL_KHR) {
         VPX_LOG_ERROR(Render, "Failed to acquire swapchain image");
         return std::unexpected(RendererError::SwapchainCreationFailed);
+    }
+
+    // Drain QFOT acquire barriers only after AcquireNextImage succeeds so cmd is guaranteed to be submitted
+    if (!m_pendingAcquireBuffers.empty() && m_transferManager) {
+        m_transferManager->RecordAcquireBarriers(cmd, m_pendingAcquireBuffers);
+        m_pendingAcquireBuffers.clear();
     }
 
     // 3. Prepare Culling & Push Constants
@@ -382,6 +477,48 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
 
     VPX_PROFILE_FRAME_END();
     return true;
+}
+
+void Renderer::RequestModelLoadAsync(const std::filesystem::path& gltfPath) noexcept {
+    if (!m_jobSystem || !m_context || !m_transferManager || !m_asyncState) {
+        VPX_LOG_WARN(Render, "RequestModelLoadAsync ignored: JobSystem or TransferManager unavailable");
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+        ++m_asyncState->inFlight;
+    }
+
+    m_jobSystem->SubmitIoTask([this, path = gltfPath]() noexcept {
+        auto bakedRes = MeshletModel::BakeFromFile(path, m_jobSystem);
+        if (bakedRes.has_value()) {
+            auto uploadRes = MeshletModel::CreateFromBakedScene(*m_context, *m_transferManager, bakedRes.value());
+            if (uploadRes.has_value()) {
+                std::optional<AsyncLoadState::PendingModelSwap> superseded;
+                {
+                    std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+                    superseded = std::move(m_asyncState->pendingSwap);
+                    m_asyncState->pendingSwap = AsyncLoadState::PendingModelSwap{
+                        .model = std::move(uploadRes->model),
+                        .receipt = std::move(uploadRes->receipt)
+                    };
+                }
+                if (superseded.has_value()) {
+                    m_transferManager->WaitUntilComplete(superseded->receipt.timelineValue);
+                    superseded.reset();
+                }
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+            if (m_asyncState->inFlight > 0) {
+                --m_asyncState->inFlight;
+            }
+        }
+        m_asyncState->cv.notify_all();
+    });
 }
 
 void Renderer::UpdateTimings() noexcept {

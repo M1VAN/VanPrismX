@@ -2,6 +2,8 @@
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/vulkan/vk_check.h"
 
+#include <mutex>
+
 namespace vpx::rhi {
 
 std::string_view FrameErrorToString(FrameError error) noexcept {
@@ -217,8 +219,14 @@ VkResult FrameManager::SubmitFrame(VkQueue graphicsQueue, VkSemaphore renderFini
         .pSignalSemaphoreInfos = signalSemaphores
     };
 
-    // Submit via Vulkan 1.3 Synchronization2 API
-    VkResult res = vkQueueSubmit2(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+    // Submit via Vulkan 1.3 Synchronization2 API (guard only if transfer queue aliases graphics queue)
+    VkResult res = VK_SUCCESS;
+    if (std::mutex* sharedMutex = m_context->GetSharedQueueSubmitMutex()) {
+        std::lock_guard<std::mutex> lock(*sharedMutex);
+        res = vkQueueSubmit2(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+    } else {
+        res = vkQueueSubmit2(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+    }
     VPX_VK_CHECK(res, "vkQueueSubmit2");
 
     // Rotate frame index for next iteration

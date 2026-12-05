@@ -3,6 +3,7 @@
 #include "core/platform/window.h"
 #include "core/logging.h"
 #include "core/platform/path.h"
+#include "core/threading/job_system.h"
 
 #include <atomic>
 #include <chrono>
@@ -51,10 +52,21 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+    // 2b. Initialize JobSystem (enkiTS work-stealing workers + pinned external I/O thread)
+    auto jobSystemResult = ::vpx::core::JobSystem::Create();
+    if (!jobSystemResult.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize JobSystem");
+        window.Shutdown();
+        ::vpx::core::ShutdownLogging();
+        return EXIT_FAILURE;
+    }
+    auto jobSystem = std::move(jobSystemResult.value());
+
     // 3. Initialize Renderer (Context, Swapchain & FrameManager)
     std::atomic<uint32_t> validationErrors{0};
     ::vpx::renderer::RendererCreateInfo rendererInfo{
         .window = &window,
+        .jobSystem = jobSystem.get(),
         .appName = "VanPrismX Engine",
         .vsync = true,
         .enableValidationLayers = true,
@@ -67,6 +79,7 @@ int main(int argc, char** argv) {
     auto rendererResult = ::vpx::renderer::Renderer::Create(rendererInfo);
     if (!rendererResult.has_value()) {
         VPX_LOG_FATAL(App, "Failed to initialize Renderer: {}", ::vpx::renderer::RendererErrorToString(rendererResult.error()));
+        jobSystem.reset();
         window.Shutdown();
         ::vpx::core::ShutdownLogging();
         return EXIT_FAILURE;
@@ -118,6 +131,7 @@ int main(int argc, char** argv) {
 
     renderer->Shutdown();
     renderer.reset();
+    jobSystem.reset();
     window.Shutdown();
 
     const uint32_t totalValidationErrors = validationErrors.load(std::memory_order_relaxed);

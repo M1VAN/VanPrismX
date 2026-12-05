@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -99,6 +100,15 @@ public:
         return m_validation.GetErrorCount();
     }
 
+    // Returns a mutex ONLY when m_transferQueue aliases m_graphicsQueue or m_presentQueue (e.g. Lavapipe CI).
+    // Returns nullptr on GPUs with a dedicated transfer queue family (zero-cost on RTX).
+    [[nodiscard]] std::mutex* GetSharedQueueSubmitMutex() const noexcept {
+        return (m_transferQueue != VK_NULL_HANDLE &&
+                (m_transferQueue == m_graphicsQueue || m_transferQueue == m_presentQueue))
+            ? &m_sharedQueueMutex
+            : nullptr;
+    }
+
 private:
     Context() = default; // Private constructor: Enforces Factory Pattern via Create()
 
@@ -125,6 +135,7 @@ private:
     VkQueue m_transferQueue = VK_NULL_HANDLE;
 
     ValidationLayer m_validation;
+    mutable std::mutex m_sharedQueueMutex;
 };
 
 } // End of namespace vpx::rhi

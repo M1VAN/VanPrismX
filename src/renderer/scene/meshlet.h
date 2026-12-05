@@ -6,6 +6,10 @@
 #include <span>
 #include <vector>
 
+namespace vpx::core {
+class JobSystem;
+} // namespace vpx::core
+
 namespace vpx::renderer {
 
 // Constants adhering to NVIDIA hardware warp alignment
@@ -51,7 +55,9 @@ public:
     std::span<const uint32_t> indices,
     size_t maxVertices = k_MaxMeshletVertices,
     size_t maxTriangles = k_MaxMeshletTriangles,
-    float coneWeight = 0.5f
+    float coneWeight = 0.5f,
+    core::JobSystem* jobSystem = nullptr,
+    bool logSummary = true
     ) noexcept;
 
     // Procedural 3D Generators for Instant Testing

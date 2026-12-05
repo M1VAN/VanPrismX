@@ -2,6 +2,8 @@
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/vk_check.h"
 
+#include <mutex>
+
 namespace vpx::rhi {
 
 std::string_view SwapchainErrorToString(SwapchainError error) noexcept {
@@ -395,6 +397,10 @@ VkResult Swapchain::QueuePresent(VkQueue presentQueue, uint32_t imageIndex) noex
         .pImageIndices = &imageIndex
     };
 
+    if (std::mutex* sharedMutex = m_context->GetSharedQueueSubmitMutex()) {
+        std::lock_guard<std::mutex> lock(*sharedMutex);
+        return vkQueuePresentKHR(presentQueue, &presentInfo);
+    }
     return vkQueuePresentKHR(presentQueue, &presentInfo);
 }
 
