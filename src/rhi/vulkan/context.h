@@ -62,6 +62,11 @@ struct GpuDeviceInfo {
     uint32_t driverVersion{0};
     uint32_t apiVersion{0};
     VkDeviceSize vramBytes{0};
+    float maxSamplerAnisotropy{1.0f};
+    VkDeviceSize optimalBufferCopyOffsetAlignment{16};
+    uint32_t maxBindlessTextures{0};
+    uint32_t maxBindlessSamplers{0};
+    bool textureCompressionBC{false};
 };
 
 class Context final {
