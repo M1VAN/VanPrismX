@@ -88,6 +88,7 @@ if(VPX_ENABLE_PROFILING)
         tracy
         GIT_REPOSITORY https://github.com/wolfpld/tracy.git
         GIT_TAG        v0.14.0
+        SYSTEM
     )
     set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
@@ -160,23 +161,34 @@ set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
 set(SHADER_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
+set(SHADER_COMMON_FILES "")
+
 function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
+    set(SLANG_DEPFILE "${SHADER_BIN_DIR}/${OUTPUT_FILE}.d")
+    set(DEPFILE_ARG "")
+    if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+        set(DEPFILE_ARG DEPFILE "${SLANG_DEPFILE}")
+    endif()
     add_custom_command(
         OUTPUT "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
         COMMAND ${SLANG_COMPILER} "${SHADER_SRC_DIR}/${SOURCE_FILE}"
+                -I "${SHADER_SRC_DIR}"
                 -stage ${STAGE}
                 -target spirv
                 -profile spirv_1_6
                 -capability spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle
                 -fvk-use-scalar-layout
                 -warnings-as-errors all
+                -Wno-41012
+                -depfile "${SLANG_DEPFILE}"
                 -entry main
                 -o "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
         COMMAND ${SPIRV_VAL}
                 --target-env vulkan1.3
                 --scalar-block-layout
                 "${SHADER_BIN_DIR}/${OUTPUT_FILE}"
-        DEPENDS "${SHADER_SRC_DIR}/${SOURCE_FILE}"
+        DEPENDS "${SHADER_SRC_DIR}/${SOURCE_FILE}" ${SHADER_COMMON_FILES}
+        ${DEPFILE_ARG}
         COMMENT "Compiling & Validating Slang Shader (${STAGE}): ${SOURCE_FILE}"
         VERBATIM
     )
@@ -245,6 +257,7 @@ target_link_libraries(vpx_core
         glfw
         Vulkan::Headers
         glm::glm-header-only
+        $<$<BOOL:${VPX_ENABLE_PROFILING}>:Tracy::TracyClient>
     PRIVATE
         enkiTS
 )
@@ -259,7 +272,10 @@ add_library(vpx_rhi STATIC
     src/rhi/vulkan/transfer_manager.cpp
     src/rhi/pipeline/pipeline.cpp
     src/rhi/pipeline/compute_pipeline.cpp
+    src/rhi/pipeline/bindless_heap.cpp
     src/rhi/resources/buffer.cpp
+    src/rhi/resources/image.cpp
+    src/rhi/resources/sampler.cpp
 )
 target_include_directories(vpx_rhi PUBLIC src include)
 target_compile_definitions(vpx_rhi PUBLIC VK_NO_PROTOTYPES)

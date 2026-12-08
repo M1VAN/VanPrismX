@@ -284,9 +284,16 @@ namespace {
 
     return features2.features.shaderInt64 == VK_TRUE &&
            features2.features.geometryShader == VK_TRUE &&
+           features2.features.shaderSampledImageArrayDynamicIndexing == VK_TRUE &&
+           features2.features.samplerAnisotropy == VK_TRUE &&
            features12.drawIndirectCount == VK_TRUE &&
            features12.shaderInt8 == VK_TRUE &&
            features12.descriptorIndexing == VK_TRUE &&
+           features12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
+           features12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
+           features12.descriptorBindingPartiallyBound == VK_TRUE &&
+           features12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
+           features12.runtimeDescriptorArray == VK_TRUE &&
            features12.scalarBlockLayout == VK_TRUE &&
            features12.timelineSemaphore == VK_TRUE &&
            features12.bufferDeviceAddress == VK_TRUE &&
@@ -355,9 +362,19 @@ bool Context::SelectPhysicalDevice() noexcept {
         m_physicalDevice = selectedDevice;
         m_queueFamilies = selectedIndices;
 
-        VkPhysicalDeviceProperties props;
+        VkPhysicalDeviceDescriptorIndexingProperties indexingProps{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES
+        };
+        VkPhysicalDeviceProperties2 props2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &indexingProps
+        };
+        vkGetPhysicalDeviceProperties2(m_physicalDevice, &props2);
+
+        VkPhysicalDeviceFeatures supportedFeatures{};
+        vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedFeatures);
+
         VkPhysicalDeviceMemoryProperties memProps;
-        vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
         vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &memProps);
 
         // ReBAR VRAM Calculation Fix: Query max size among DEVICE_LOCAL heaps
@@ -369,20 +386,43 @@ bool Context::SelectPhysicalDevice() noexcept {
             }
         }
 
+        constexpr uint32_t k_DesiredMaxTextures = 65536u;
+        constexpr uint32_t k_DesiredMaxSamplers = 16u;
+        const uint32_t hwMaxSampled = std::min(
+            indexingProps.maxDescriptorSetUpdateAfterBindSampledImages,
+            indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages
+        );
+
         m_gpuInfo = GpuDeviceInfo{
-            .name = props.deviceName,
-            .deviceType = props.deviceType,
-            .driverVersion = props.driverVersion,
-            .apiVersion = props.apiVersion,
-            .vramBytes = maxVram
+            .name = props2.properties.deviceName,
+            .deviceType = props2.properties.deviceType,
+            .driverVersion = props2.properties.driverVersion,
+            .apiVersion = props2.properties.apiVersion,
+            .vramBytes = maxVram,
+            .maxSamplerAnisotropy = props2.properties.limits.maxSamplerAnisotropy,
+            .optimalBufferCopyOffsetAlignment = std::max<VkDeviceSize>(
+                16u, props2.properties.limits.optimalBufferCopyOffsetAlignment
+            ),
+            .maxBindlessTextures = std::min(k_DesiredMaxTextures, hwMaxSampled),
+            .maxBindlessSamplers = std::min(
+                k_DesiredMaxSamplers,
+                std::min(
+                    indexingProps.maxDescriptorSetUpdateAfterBindSamplers,
+                    indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers
+                )
+            ),
+            .textureCompressionBC = (supportedFeatures.textureCompressionBC == VK_TRUE)
         };
 
         double vramGB = static_cast<double>(maxVram) / (1024.0 * 1024.0 * 1024.0);
-        VPX_LOG_INFO(RHI, "Selected GPU: {} (VRAM: {:.2f} GB) [Driver: {}.{}.{}]",
+        VPX_LOG_INFO(RHI, "Selected GPU: {} (VRAM: {:.2f} GB) [Driver: {}.{}.{}] (Bindless: {}/{} tex/samp, BCn: {})",
                      m_gpuInfo.name, vramGB,
-                     VK_VERSION_MAJOR(props.driverVersion),
-                     VK_VERSION_MINOR(props.driverVersion),
-                     VK_VERSION_PATCH(props.driverVersion));
+                     VK_VERSION_MAJOR(m_gpuInfo.driverVersion),
+                     VK_VERSION_MINOR(m_gpuInfo.driverVersion),
+                     VK_VERSION_PATCH(m_gpuInfo.driverVersion),
+                     m_gpuInfo.maxBindlessTextures,
+                     m_gpuInfo.maxBindlessSamplers,
+                     m_gpuInfo.textureCompressionBC ? "ON" : "OFF");
         return true;
     }
 
@@ -433,9 +473,14 @@ bool Context::CreateLogicalDevice() noexcept {
         .drawIndirectCount = VK_TRUE, // GPU-driven indirect draw count
         .shaderInt8 = VK_TRUE, // SPIR-V Int8 capability
         .descriptorIndexing = VK_TRUE,
+        .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
+        .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
+        .descriptorBindingUpdateUnusedWhilePending = VK_TRUE,
+        .descriptorBindingPartiallyBound = VK_TRUE,
+        .runtimeDescriptorArray = VK_TRUE,
         .scalarBlockLayout = VK_TRUE, // scalar struct layout
         .timelineSemaphore = VK_TRUE,
-        .bufferDeviceAddress = VK_TRUE,
+        .bufferDeviceAddress = VK_TRUE
     };
 
     const std::vector<const char*> deviceExtensions = {
@@ -444,10 +489,13 @@ bool Context::CreateLogicalDevice() noexcept {
         VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
     };
 
-    // Enable Vulkan 1.0 COre Features (shaderInt64 for 74-bit BDA pointer arithmetic)
+    // Enable Vulkan 1.0 Core Features
     VkPhysicalDeviceFeatures deviceFeatures10{};
-    deviceFeatures10.shaderInt64 = VK_TRUE; // Enables 64-bit integer instructuins in SPIR-V
+    deviceFeatures10.shaderInt64 = VK_TRUE; // Enables 64-bit integer instructions in SPIR-V
     deviceFeatures10.geometryShader = VK_TRUE; // Enables OpCapability Geometry for PrimitiveId in Fragment Shaders
+    deviceFeatures10.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    deviceFeatures10.samplerAnisotropy = VK_TRUE;
+    deviceFeatures10.textureCompressionBC = m_gpuInfo.textureCompressionBC ? VK_TRUE : VK_FALSE;
 
     VkDeviceCreateInfo deviceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
