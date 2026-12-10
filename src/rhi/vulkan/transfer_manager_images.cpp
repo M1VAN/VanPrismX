@@ -96,10 +96,14 @@ void GenerateImageMipsBlit(
     int32_t mipH = static_cast<int32_t>(height);
 
     for (uint32_t mip = 1; mip < mipLevels; ++mip) {
+        // Barrier: mip (mip - 1), TRANSFER_DST_OPTIMAL -> TRANSFER_SRC_OPTIMAL, make prior copy/blit writes visible for linear downsample read
+        const VkAccessFlags2 srcAccess = (mip == 1u)
+            ? (VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT)
+            : VK_ACCESS_2_TRANSFER_WRITE_BIT;
         TransitionImageRange(
             cmd, image, mip - 1u, 1u,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_BLIT_BIT, srcAccess,
             VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT
         );
 
@@ -125,6 +129,7 @@ void GenerateImageMipsBlit(
         };
         vkCmdBlitImage2(cmd, &blitInfo);
 
+        // Barrier: mip (mip - 1), TRANSFER_SRC_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, transition finished source mip for shader sampling
         TransitionImageRange(
             cmd, image, mip - 1u, 1u,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -137,6 +142,7 @@ void GenerateImageMipsBlit(
         mipH = nextH;
     }
 
+    // Barrier: final mip (mipLevels - 1), TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, expose last blitted mip to fragment/compute shaders
     TransitionImageRange(
         cmd, image, mipLevels - 1u, 1u,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -162,6 +168,7 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitImageBatch(
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             if (!m_sharedGraphicsQueue) {
+                // Barrier: streamed image, QFOT Release (transfer -> graphics) + layout transition after DMA copy
                 barriers.push_back(VkImageMemoryBarrier2{
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                     .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -182,6 +189,7 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitImageBatch(
                     }
                 });
             } else if (!img.needsGpuMipgen) {
+                // Barrier: streamed image (shared queue, pre-mipped), TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
                 barriers.push_back(VkImageMemoryBarrier2{
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                     .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -288,7 +296,10 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
         const FormatBlockInfo blk = GetFormatBlockInfo(upload.format);
         bool transitionedInitial = false;
 
-        for (uint32_t mipIdx = 0; mipIdx < static_cast<uint32_t>(upload.mips.size()); ++mipIdx) {
+        const uint32_t mipCount = std::min<uint32_t>(
+            upload.mipLevels, static_cast<uint32_t>(upload.mips.size())
+        );
+        for (uint32_t mipIdx = 0; mipIdx < mipCount; ++mipIdx) {
             const ImageMipRegion& mip = upload.mips[mipIdx];
             if (mip.byteSize == 0 || mip.width == 0 || mip.height == 0 ||
                 mip.byteOffset > upload.pixelBytes.size() ||
@@ -310,6 +321,11 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
                 const uint32_t texelY = blockRowStart * blk.blockHeight;
                 const uint32_t texelH = std::min(bandBlockRows * blk.blockHeight, mip.height - texelY);
                 const size_t srcByteOffset = mip.byteOffset + static_cast<size_t>(blockRowStart) * rowBytes;
+
+                if (srcByteOffset > upload.pixelBytes.size() ||
+                    bandBytes > upload.pixelBytes.size() - srcByteOffset) {
+                    return std::unexpected(TransferError::SubmitFailed);
+                }
 
                 m_ring.Reclaim(QueryCompletedTimeline());
                 core::RingAllocation alloc{};
@@ -334,7 +350,12 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
                         return std::unexpected(TransferError::SubmitFailed);
                     }
                     WaitUntilComplete(waitVal);
-                    m_ring.Reclaim(QueryCompletedTimeline());
+                    if (srcByteOffset > upload.pixelBytes.size() ||
+                    bandBytes > upload.pixelBytes.size() - srcByteOffset) {
+                    return std::unexpected(TransferError::SubmitFailed);
+                }
+
+                m_ring.Reclaim(QueryCompletedTimeline());
                 }
 
                 if (activeBatch == nullptr) {
@@ -346,6 +367,7 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
                 }
 
                 if (!transitionedInitial) {
+                    // Barrier: dstImage (all mips), UNDEFINED -> TRANSFER_DST_OPTIMAL, prepare for staging copy
                     TransitionImageRange(
                         activeBatch->cmd,
                         upload.dstImage,
@@ -433,6 +455,7 @@ void TransferManager::RecordImageAcquireAndMipgen(
                 ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+            // Barrier: streamed image, QFOT Acquire (transfer -> graphics) into BLIT (read+write) or SHADER_READ_ONLY_OPTIMAL
             acquireBarriers.push_back(VkImageMemoryBarrier2{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
@@ -441,7 +464,7 @@ void TransferManager::RecordImageAcquireAndMipgen(
                     ? VK_PIPELINE_STAGE_2_BLIT_BIT
                     : (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT),
                 .dstAccessMask = img.needsGpuMipgen
-                    ? VK_ACCESS_2_TRANSFER_READ_BIT
+                    ? (VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT)
                     : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                 .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 .newLayout = acquiredLayout,
@@ -457,13 +480,13 @@ void TransferManager::RecordImageAcquireAndMipgen(
                 }
             });
         } else if (img.needsGpuMipgen) {
-            // Lavapipe shared-queue SyncVal guard: synchronize copy writes on mip 0 before vkCmdBlitImage2 reads it
+            // Barrier: streamed image (shared queue), COPY_BIT/TRANSFER_WRITE -> BLIT_BIT/(TRANSFER_READ|TRANSFER_WRITE) before mipgen
             acquireBarriers.push_back(VkImageMemoryBarrier2{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
                 .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 .dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
-                .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -495,12 +518,16 @@ void TransferManager::RecordImageAcquireAndMipgen(
         }
         VkFormatProperties fmtProps{};
         vkGetPhysicalDeviceFormatProperties(m_context->GetPhysicalDevice(), img.format, &fmtProps);
-        const bool canBlit = (fmtProps.optimalTilingFeatures & (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ==
-                             (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+        constexpr VkFormatFeatureFlags k_RequiredBlitFeatures =
+            VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+            VK_FORMAT_FEATURE_BLIT_DST_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const bool canBlit = (fmtProps.optimalTilingFeatures & k_RequiredBlitFeatures) == k_RequiredBlitFeatures;
 
         if (canBlit && img.mipLevels > 1u) {
             GenerateImageMipsBlit(graphicsCmd, img.image, img.width, img.height, img.mipLevels);
         } else {
+            // Barrier: non-blittable or single-mip image, TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
             TransitionImageRange(
                 graphicsCmd,
                 img.image,
@@ -509,7 +536,7 @@ void TransferManager::RecordImageAcquireAndMipgen(
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_BLIT_BIT,
-                VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
             );

@@ -141,10 +141,16 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
     const auto& gpuInfo = m_context->GetGpuInfo();
 
     constexpr uint32_t k_FallbackCount = static_cast<uint32_t>(FallbackTextureSlot::Count);
+    constexpr uint32_t k_SamplerCount = static_cast<uint32_t>(SamplerPreset::Count);
     m_maxCubemaps = 64u;
-    const uint32_t totalBudget = std::max(k_FallbackCount + m_maxCubemaps, gpuInfo.maxBindlessTextures);
-    m_maxTextures = totalBudget - m_maxCubemaps;
-    m_maxSamplers = std::max(static_cast<uint32_t>(SamplerPreset::Count), gpuInfo.maxBindlessSamplers);
+    if (gpuInfo.maxBindlessTextures < k_FallbackCount + m_maxCubemaps ||
+        gpuInfo.maxBindlessSamplers < k_SamplerCount) {
+        VPX_LOG_ERROR(RHI, "BindlessHeap hardware limits too small (textures: {}, samplers: {})",
+                      gpuInfo.maxBindlessTextures, gpuInfo.maxBindlessSamplers);
+        return std::unexpected(BindlessError::CapacityExceeded);
+    }
+    m_maxTextures = gpuInfo.maxBindlessTextures - m_maxCubemaps;
+    m_maxSamplers = gpuInfo.maxBindlessSamplers;
 
     m_alloc = std::make_unique<AllocatorState>();
     m_alloc->textureGenerations.assign(m_maxTextures, 1u);
@@ -384,7 +390,9 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
         .queueFamilyIndex = graphicsFamily
     };
-    if (vkCreateCommandPool(device, &poolInfo, nullptr, &pool) != VK_SUCCESS) {
+    VkResult cmdPoolRes = vkCreateCommandPool(device, &poolInfo, nullptr, &pool);
+    VPX_VK_CHECK(cmdPoolRes, "vkCreateCommandPool (BindlessHeap fallbacks)");
+    if (cmdPoolRes != VK_SUCCESS) {
         return std::unexpected(BindlessError::FallbackUploadFailed);
     }
 
@@ -395,7 +403,9 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
         .commandBufferCount = 1
     };
-    if (vkAllocateCommandBuffers(device, &cmdAlloc, &cmd) != VK_SUCCESS) {
+    VkResult cmdAllocRes = vkAllocateCommandBuffers(device, &cmdAlloc, &cmd);
+    VPX_VK_CHECK(cmdAllocRes, "vkAllocateCommandBuffers (BindlessHeap fallbacks)");
+    if (cmdAllocRes != VK_SUCCESS) {
         vkDestroyCommandPool(device, pool, nullptr);
         return std::unexpected(BindlessError::FallbackUploadFailed);
     }
@@ -404,8 +414,14 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
     };
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    VkResult beginRes = vkBeginCommandBuffer(cmd, &beginInfo);
+    VPX_VK_CHECK(beginRes, "vkBeginCommandBuffer (BindlessHeap fallbacks)");
+    if (beginRes != VK_SUCCESS) {
+        vkDestroyCommandPool(device, pool, nullptr);
+        return std::unexpected(BindlessError::FallbackUploadFailed);
+    }
 
+    // Barrier: fallback images, UNDEFINED -> TRANSFER_DST_OPTIMAL, prepare for staging buffer copy
     std::array<VkImageMemoryBarrier2, k_FallbackCount> toDst{};
     for (size_t i = 0; i < k_FallbackCount; ++i) {
         toDst[i] = VkImageMemoryBarrier2{
@@ -447,6 +463,7 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         vkCmdCopyBufferToImage2(cmd, &copyInfo);
     }
 
+    // Barrier: fallback images, TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, expose uploaded texels to fragment/compute shaders
     std::array<VkImageMemoryBarrier2, k_FallbackCount> toRead{};
     for (size_t i = 0; i < k_FallbackCount; ++i) {
         toRead[i] = VkImageMemoryBarrier2{
@@ -469,7 +486,13 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         .pImageMemoryBarriers = toRead.data()
     };
     vkCmdPipelineBarrier2(cmd, &postCopyDep);
-    vkEndCommandBuffer(cmd);
+
+    VkResult endRes = vkEndCommandBuffer(cmd);
+    VPX_VK_CHECK(endRes, "vkEndCommandBuffer (BindlessHeap fallbacks)");
+    if (endRes != VK_SUCCESS) {
+        vkDestroyCommandPool(device, pool, nullptr);
+        return std::unexpected(BindlessError::FallbackUploadFailed);
+    }
 
     VkCommandBufferSubmitInfo cmdInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
@@ -481,17 +504,26 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
         .pCommandBufferInfos = &cmdInfo
     };
     VkResult submitRes = VK_SUCCESS;
+    VkResult waitRes = VK_SUCCESS;
     if (std::mutex* sharedMutex = m_context->GetSharedQueueSubmitMutex()) {
         std::lock_guard<std::mutex> lock(*sharedMutex);
         submitRes = vkQueueSubmit2(m_context->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        if (submitRes == VK_SUCCESS) {
+            waitRes = vkQueueWaitIdle(m_context->GetGraphicsQueue());
+        }
     } else {
         submitRes = vkQueueSubmit2(m_context->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        if (submitRes == VK_SUCCESS) {
+            waitRes = vkQueueWaitIdle(m_context->GetGraphicsQueue());
+        }
     }
     VPX_VK_CHECK(submitRes, "vkQueueSubmit2 (BindlessHeap fallbacks)");
-    vkQueueWaitIdle(m_context->GetGraphicsQueue());
+    if (submitRes == VK_SUCCESS) {
+        VPX_VK_CHECK(waitRes, "vkQueueWaitIdle (BindlessHeap fallbacks)");
+    }
     vkDestroyCommandPool(device, pool, nullptr);
 
-    if (submitRes != VK_SUCCESS) {
+    if (submitRes != VK_SUCCESS || waitRes != VK_SUCCESS) {
         return std::unexpected(BindlessError::FallbackUploadFailed);
     }
 
@@ -634,14 +666,13 @@ void BindlessHeap::CollectGarbage(uint64_t completedTimeline) noexcept {
         auto item = std::move(m_alloc->pendingDeletes.front());
         m_alloc->pendingDeletes.pop_front();
 
+        // Generation was already incremented in ScheduleDestroy; return slot index for reuse
         if (item.isCubemap) {
             if (item.index < m_alloc->cubemapGenerations.size()) {
-                ++m_alloc->cubemapGenerations[item.index];
                 m_alloc->freeCubemapIndices.push_back(item.index);
             }
         } else {
             if (item.index < m_alloc->textureGenerations.size()) {
-                ++m_alloc->textureGenerations[item.index];
                 m_alloc->freeTextureIndices.push_back(item.index);
             }
         }
