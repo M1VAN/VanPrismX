@@ -270,6 +270,7 @@ add_library(vpx_rhi STATIC
     src/rhi/vulkan/swapchain.cpp
     src/rhi/vulkan/frame_data.cpp
     src/rhi/vulkan/transfer_manager.cpp
+    src/rhi/vulkan/transfer_manager_images.cpp
     src/rhi/pipeline/pipeline.cpp
     src/rhi/pipeline/compute_pipeline.cpp
     src/rhi/pipeline/bindless_heap.cpp
@@ -318,9 +319,15 @@ target_compile_definitions(vpx_ui PUBLIC
 )
 
 # 4. Assets Module
+set_source_files_properties(src/assets/textures/stb_image_impl.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-w>;$<$<CXX_COMPILER_ID:MSVC>:/w>"
+)
 add_library(vpx_assets STATIC
     src/assets/loaders/gltf_loader.cpp
+    src/assets/textures/stb_image_impl.cpp
+    src/assets/textures/texture_loader.cpp
 )
+target_include_directories(vpx_assets SYSTEM PRIVATE third_party/stb)
 target_include_directories(vpx_assets PUBLIC src include)
 target_link_libraries(vpx_assets PUBLIC vpx_core fastgltf ktx)
 

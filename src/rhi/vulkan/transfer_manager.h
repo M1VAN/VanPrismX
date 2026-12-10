@@ -46,6 +46,38 @@ struct TransferReceipt {
     std::vector<VkBuffer> buffersNeedingAcquire; // Empty when transferFamily == graphicsFamily
 };
 
+struct ImageMipRegion {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    size_t byteOffset = 0;
+    size_t byteSize = 0;
+};
+
+struct ImageUploadDesc {
+    VkImage dstImage = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t mipLevels = 1;
+    bool needsGpuMipgen = false;
+    std::span<const uint8_t> pixelBytes;
+    std::span<const ImageMipRegion> mips;
+};
+
+struct PendingImageAcquire {
+    VkImage image = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t mipLevels = 1;
+    bool needsGpuMipgen = false;
+};
+
+struct ImageTransferReceipt {
+    uint64_t timelineValue = 0;
+    std::vector<PendingImageAcquire> imagesNeedingCommit;
+};
+
 class TransferManager final {
 private:
     struct PrivateToken { explicit PrivateToken() = default; };
@@ -69,6 +101,10 @@ public:
     [[nodiscard]] std::expected<TransferReceipt, TransferError>
     UploadBuffers(std::span<const BufferUploadDesc> uploads) noexcept;
 
+    // Streams multi-mip or row-band-chunked images into DeviceLocal VkImages over m_transferQueue.
+    [[nodiscard]] std::expected<ImageTransferReceipt, TransferError>
+    UploadImages(std::span<const ImageUploadDesc> uploads) noexcept;
+
     // Main-thread non-blocking completion poll (vkGetSemaphoreCounterValue >= timelineValue).
     [[nodiscard]] bool IsComplete(uint64_t timelineValue) const noexcept;
 
@@ -78,6 +114,12 @@ public:
     // Records one-time QFOT Acquire barriers on the Graphics Queue command buffer.
     // No-op if transferFamily == graphicsFamily or buffers is empty.
     void RecordAcquireBarriers(VkCommandBuffer graphicsCmd, std::span<const VkBuffer> buffers) const noexcept;
+
+    // Records QFOT image Acquire barriers (when dedicated transfer queue) + vkCmdBlitImage2 mipgen + final SHADER_READ_ONLY_OPTIMAL.
+    void RecordImageAcquireAndMipgen(
+        VkCommandBuffer graphicsCmd,
+        std::span<const PendingImageAcquire> images
+    ) const noexcept;
 
     [[nodiscard]] bool RequiresQueueOwnershipTransfer() const noexcept { return !m_sharedGraphicsQueue; }
 
@@ -95,6 +137,10 @@ private:
     [[nodiscard]] std::expected<uint64_t, TransferError> SubmitBatch(
         CommandBatch& batch,
         std::span<const VkBuffer> releaseBuffers
+    ) noexcept;
+    [[nodiscard]] std::expected<uint64_t, TransferError> SubmitImageBatch(
+        CommandBatch& batch,
+        std::span<const PendingImageAcquire> releaseImages
     ) noexcept;
     [[nodiscard]] uint64_t QueryCompletedTimeline() const noexcept;
 
