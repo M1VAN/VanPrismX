@@ -9,7 +9,7 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <bit>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -97,7 +97,13 @@ std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     const ktx_uint8_t* srcData = ktxTexture_GetData(ktxTexture(kTex));
     for (uint32_t mip = 0; mip < out.mipLevels; ++mip) {
         ktx_size_t srcOffset = 0;
-        ktxTexture_GetImageOffset(ktxTexture(kTex), mip, 0, 0, &srcOffset);
+        KTX_error_code offsetErr = ktxTexture_GetImageOffset(ktxTexture(kTex), mip, 0, 0, &srcOffset);
+        if (offsetErr != KTX_SUCCESS) {
+            VPX_LOG_ERROR(Asset, "ktxTexture_GetImageOffset failed for '{}' mip {}: {}",
+                          debugName, mip, ktxErrorString(offsetErr));
+            ktxTexture_Destroy(ktxTexture(kTex));
+            return std::unexpected(TextureLoadError::DecodeFailed);
+        }
         std::memcpy(out.pixelBytes.data() + out.mips[mip].byteOffset, srcData + srcOffset, out.mips[mip].byteSize);
     }
 
@@ -142,7 +148,7 @@ std::expected<DecodedTexture, TextureLoadError> DecodeStbImage(
     DecodedTexture out;
     out.width = width;
     out.height = height;
-    out.mipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1u;
+    out.mipLevels = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
     out.format = (semantic == TextureSemantic::ColorSrgb)
         ? VK_FORMAT_R8G8B8A8_SRGB
         : VK_FORMAT_R8G8B8A8_UNORM;
