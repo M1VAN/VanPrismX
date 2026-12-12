@@ -3,6 +3,7 @@
 #include "core/threading/job_system.h"
 #include "rhi/vulkan/tracy_gpu.h"
 #include "core/logging.h"
+#include "rhi/vulkan/vk_check.h"
 
 #include <condition_variable>
 #include <mutex>
@@ -15,6 +16,7 @@ struct Renderer::AsyncLoadState {
     struct PendingModelSwap {
         std::unique_ptr<MeshletModel> model;
         rhi::TransferReceipt receipt;
+        rhi::ImageTransferReceipt imageReceipt;
     };
 
     std::mutex mutex;
@@ -49,6 +51,8 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_swapchain(std::move(other.m_swapchain))
     , m_frameManager(std::move(other.m_frameManager))
     , m_transferManager(std::move(other.m_transferManager))
+    , m_bindlessHeap(std::move(other.m_bindlessHeap))
+    , m_frameUniformsBuffer(std::move(other.m_frameUniformsBuffer))
     , m_visibilityPass(std::move(other.m_visibilityPass))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_blitPass(std::move(other.m_blitPass))
@@ -58,6 +62,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_model(std::move(other.m_model))
     , m_retiredModels(std::move(other.m_retiredModels))
     , m_pendingAcquireBuffers(std::move(other.m_pendingAcquireBuffers))
+    , m_pendingAcquireImages(std::move(other.m_pendingAcquireImages))
     , m_asyncState(std::move(other.m_asyncState))
     , m_culler(std::move(other.m_culler))
     , m_visibilityBuffer(std::move(other.m_visibilityBuffer))
@@ -87,6 +92,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_swapchain = std::move(other.m_swapchain);
         m_frameManager = std::move(other.m_frameManager);
         m_transferManager = std::move(other.m_transferManager);
+        m_bindlessHeap = std::move(other.m_bindlessHeap);
+        m_frameUniformsBuffer = std::move(other.m_frameUniformsBuffer);
         m_visibilityPass = std::move(other.m_visibilityPass);
         m_resolvePass = std::move(other.m_resolvePass);
         m_blitPass = std::move(other.m_blitPass);
@@ -97,6 +104,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_model = std::move(other.m_model);
         m_retiredModels = std::move(other.m_retiredModels);
         m_pendingAcquireBuffers = std::move(other.m_pendingAcquireBuffers);
+        m_pendingAcquireImages = std::move(other.m_pendingAcquireImages);
         m_asyncState = std::move(other.m_asyncState);
         m_culler = std::move(other.m_culler);
         m_visibilityBuffer = std::move(other.m_visibilityBuffer);
@@ -148,6 +156,9 @@ void Renderer::Shutdown() noexcept {
         retired.reset();
     }
     m_pendingAcquireBuffers.clear();
+    m_pendingAcquireImages.clear();
+    m_frameUniformsBuffer.reset();
+    m_bindlessHeap.reset();
     m_visibilityBuffer.reset();
     m_hdrSceneColor.reset();
 
@@ -256,6 +267,28 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_transferManager = std::move(transferResult.value());
 
+    // 3c. Initialize BindlessHeap (Set 0 global textures, samplers, cubemaps + permanent fallbacks)
+    auto bindlessResult = rhi::BindlessHeap::Create(*m_context);
+    if (!bindlessResult.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create BindlessHeap: {}", rhi::BindlessErrorToString(bindlessResult.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_bindlessHeap = std::move(bindlessResult.value());
+
+    // 3d. Allocate ring-buffered GpuFrameUniforms Upload BDA buffer
+    auto frameUboRes = rhi::Buffer::Create({
+        .context = m_context.get(),
+        .size = rhi::k_MaxFramesInFlight * k_FrameUniformsSlotStride,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .memoryType = rhi::BufferMemoryType::Upload,
+        .debugName = "FrameUniforms_RingBuffer"
+    });
+    if (!frameUboRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create FrameUniforms ring buffer: {}", rhi::BufferErrorToString(frameUboRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_frameUniformsBuffer = std::move(frameUboRes.value());
+
     // Initialize Visibility Pass (Mesh Shader Pipeline)
     auto visPassResult = VisibilityPass::Create(*m_context, {
         .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
@@ -318,6 +351,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     auto modelRes = MeshletModel::LoadFromFile(
         *m_context,
         *m_transferManager,
+        m_bindlessHeap.get(),
         "assets/models/DragonDispersion.gltf",
         m_jobSystem
     );
@@ -327,6 +361,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_model = std::move(modelRes->model);
     m_pendingAcquireBuffers = std::move(modelRes->receipt.buffersNeedingAcquire);
+    m_pendingAcquireImages = std::move(modelRes->imageReceipt.imagesNeedingCommit);
 
     // Auto Frame camera to model bounds
     m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
@@ -406,24 +441,47 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
 
     uint32_t currentFrameIndex = m_frameManager->GetCurrentFrameIndex();
     m_retiredModels[currentFrameIndex].reset();
+    if (m_bindlessHeap) {
+        uint64_t completedTimeline = 0;
+        VkResult semRes = vkGetSemaphoreCounterValue(
+            m_context->GetDevice(), m_frameManager->GetTimelineSemaphore(), &completedTimeline
+        );
+        VPX_VK_CHECK(semRes, "vkGetSemaphoreCounterValue (BindlessHeap GC)");
+        if (semRes == VK_SUCCESS) {
+            m_bindlessHeap->CollectGarbage(completedTimeline);
+        }
+    }
 
     if (m_asyncState && m_transferManager) {
         std::optional<AsyncLoadState::PendingModelSwap> readySwap;
         {
             std::lock_guard<std::mutex> lock(m_asyncState->mutex);
-            if (m_asyncState->pendingSwap.has_value() &&
-                m_transferManager->IsComplete(m_asyncState->pendingSwap->receipt.timelineValue)) {
-                readySwap = std::move(m_asyncState->pendingSwap);
-                m_asyncState->pendingSwap.reset();
+            if (m_asyncState->pendingSwap.has_value()) {
+                const uint64_t reqTimeline = std::max(
+                    m_asyncState->pendingSwap->receipt.timelineValue,
+                    m_asyncState->pendingSwap->imageReceipt.timelineValue
+                );
+                if (reqTimeline == 0 || m_transferManager->IsComplete(reqTimeline)) {
+                    readySwap = std::move(m_asyncState->pendingSwap);
+                    m_asyncState->pendingSwap.reset();
+                }
             }
         }
         if (readySwap.has_value()) {
+            if (m_model && m_bindlessHeap) {
+                m_model->RetireTextures(*m_bindlessHeap, m_frameManager->GetCurrentTimelineValue());
+            }
             m_retiredModels[currentFrameIndex] = std::move(m_model);
             m_model = std::move(readySwap->model);
             m_pendingAcquireBuffers.insert(
                 m_pendingAcquireBuffers.end(),
                 readySwap->receipt.buffersNeedingAcquire.begin(),
                 readySwap->receipt.buffersNeedingAcquire.end()
+            );
+            m_pendingAcquireImages.insert(
+                m_pendingAcquireImages.end(),
+                readySwap->imageReceipt.imagesNeedingCommit.begin(),
+                readySwap->imageReceipt.imagesNeedingCommit.end()
             );
             m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
         }
@@ -453,14 +511,62 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_transferManager->RecordAcquireBarriers(cmd, m_pendingAcquireBuffers);
         m_pendingAcquireBuffers.clear();
     }
+    if (!m_pendingAcquireImages.empty() && m_transferManager) {
+        m_transferManager->RecordImageAcquireAndMipgen(cmd, m_pendingAcquireImages);
+        m_pendingAcquireImages.clear();
+    }
 
-    // 3. Prepare Culling & Push Constants
+    // 3. Prepare Culling, FrameUniforms BDA, & Push Constants
     glm::mat4 model = glm::mat4(1.0f);
     glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
     MeshletPushConstants pushConstants = m_culler->Prepare(cmd, currentFrameIndex, m_camera, *m_model, mvp, model, m_totalTime);
 
+    const size_t frameSlotOffset = static_cast<size_t>(currentFrameIndex) * k_FrameUniformsSlotStride;
+    const GpuFrameUniforms frameUniforms{
+        .viewProj = mvp,
+        .invViewProj = glm::inverse(mvp),
+        .modelMatrix = model,
+        .cameraPosAndExposure = glm::vec4(m_camera.GetPosition(), 0.0f),
+        .sunDirAndIntensity = glm::vec4(glm::normalize(glm::vec3(0.577f, 0.707f, 0.408f)), 3.0f),
+        .sunColorAndSkyFallback = glm::vec4(1.0f, 0.96f, 0.90f, 1.0f),
+        .vertexPositionsAddr = m_model->GetVertexPositionBufferAddress(),
+        .vertexAttributesAddr = m_model->GetVertexAttributeBufferAddress(),
+        .meshletsAddr = m_model->GetMeshletBufferAddress(),
+        .meshletVerticesAddr = m_model->GetMeshletVerticesAddress(),
+        .meshletTrianglesAddr = m_model->GetMeshletTrianglesAddress(),
+        .meshletBoundsAddr = m_model->GetMeshletBoundsAddress(),
+        .materialsAddr = m_model->GetMaterialBufferAddress(),
+        .cullingParamsAddr = pushConstants.cullingParamsAddress,
+        .cullingOutputAddr = pushConstants.cullingOutputAddress,
+        .dfgLutTexIdx = 0,
+        .prefilteredEnvCubemapIdx = 0,
+        .debugMode = m_debugMode,
+        .toneMapMode = 0,
+        .totalMeshlets = m_model->GetTotalMeshlets(),
+        .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
+        .maskMeshletCount = m_model->GetMaskMeshletCount(),
+        .time = m_totalTime
+    };
+    m_frameUniformsBuffer->Upload(&frameUniforms, sizeof(GpuFrameUniforms), frameSlotOffset);
+    const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
+
+    // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> COMPUTE_SHADER_READ, make per-frame BDA struct visible to ResolvePass
+    VkMemoryBarrier2 frameUboBarrier{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+        .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+    };
+    VkDependencyInfo frameUboDep{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &frameUboBarrier
+    };
+    vkCmdPipelineBarrier2(cmd, &frameUboDep);
+
     // 4. Record 4-Pass Pipeline (Visibility -> Resolve -> Blit -> UI)
-    RecordRenderPasses(cmd, currentFrameIndex,  imageIndex, pushConstants);
+    RecordRenderPasses(cmd, currentFrameIndex, imageIndex, pushConstants, frameUniformsAddr);
 
     // 5. Submit Frame to Graphics Queue
     VkSemaphore renderFinishedSemaphore = m_swapchain->GetRenderFinishedSemaphore(imageIndex);
@@ -491,9 +597,11 @@ void Renderer::RequestModelLoadAsync(const std::filesystem::path& gltfPath) noex
     }
 
     m_jobSystem->SubmitIoTask([this, path = gltfPath]() noexcept {
-        auto bakedRes = MeshletModel::BakeFromFile(path, m_jobSystem);
+        auto bakedRes = MeshletModel::BakeFromFile(path, m_jobSystem, m_context->GetGpuInfo().textureCompressionBC);
         if (bakedRes.has_value()) {
-            auto uploadRes = MeshletModel::CreateFromBakedScene(*m_context, *m_transferManager, bakedRes.value());
+            auto uploadRes = MeshletModel::CreateFromBakedScene(
+                *m_context, *m_transferManager, m_bindlessHeap.get(), bakedRes.value()
+            );
             if (uploadRes.has_value()) {
                 std::optional<AsyncLoadState::PendingModelSwap> superseded;
                 {
@@ -501,11 +609,21 @@ void Renderer::RequestModelLoadAsync(const std::filesystem::path& gltfPath) noex
                     superseded = std::move(m_asyncState->pendingSwap);
                     m_asyncState->pendingSwap = AsyncLoadState::PendingModelSwap{
                         .model = std::move(uploadRes->model),
-                        .receipt = std::move(uploadRes->receipt)
+                        .receipt = std::move(uploadRes->receipt),
+                        .imageReceipt = std::move(uploadRes->imageReceipt)
                     };
                 }
                 if (superseded.has_value()) {
-                    m_transferManager->WaitUntilComplete(superseded->receipt.timelineValue);
+                    const uint64_t waitTimeline = std::max(
+                        superseded->receipt.timelineValue,
+                        superseded->imageReceipt.timelineValue
+                    );
+                    if (waitTimeline > 0) {
+                        m_transferManager->WaitUntilComplete(waitTimeline);
+                    }
+                    if (superseded->model && m_bindlessHeap) {
+                        superseded->model->RetireTextures(*m_bindlessHeap, 0);
+                    }
                     superseded.reset();
                 }
             }
@@ -587,7 +705,8 @@ void Renderer::RecordRenderPasses(
     VkCommandBuffer cmd,
     uint32_t frameIndex,
     uint32_t imageIndex,
-    const MeshletPushConstants& pushConstants
+    const MeshletPushConstants& pushConstants,
+    VkDeviceAddress frameUniformsAddr
 ) noexcept {
 
     const auto& swapchainImages = m_swapchain->GetImages();
@@ -615,14 +734,8 @@ void Renderer::RecordRenderPasses(
     m_resolvePass->Execute(cmd, ResolvePassParams{
         .visibilityBuffer = *m_visibilityBuffer,
         .hdrColorBuffer = *m_hdrSceneColor,
-        .modelViewProjection = pushConstants.modelViewProjection,
-        .modelMatrix = pushConstants.modelMatrix,
+        .frameUniformsAddress = frameUniformsAddr,
         .screenExtent = extent,
-        .globalVerticesAddress = pushConstants.vertexBufferAddress,
-        .meshletsAddress = pushConstants.meshletBufferAddress,
-        .meshletVerticesAddress = pushConstants.meshletVerticesAddress,
-        .meshletTrianglesAddress = pushConstants.meshletTrianglesAddress,
-        .debugMode = m_debugMode,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
