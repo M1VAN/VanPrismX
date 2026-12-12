@@ -6,9 +6,11 @@
 #include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/vulkan/transfer_manager.h"
+#include "rhi/pipeline/bindless_heap.h"
 #include "rhi/pipeline/pipeline.h"
 #include "ui/imgui_layer.h"
 #include "renderer/scene/camera.h"
+#include "renderer/scene/frame_uniforms.h"
 #include "renderer/scene/meshlet_model.h"
 #include "renderer/scene/meshlet_culler.h"
 #include "renderer/passes/resolve_pass.h"
@@ -129,7 +131,8 @@ private:
         VkCommandBuffer cmd,
         uint32_t frameIndex,
         uint32_t imageIndex,
-        const MeshletPushConstants& pushConstants
+        const MeshletPushConstants& pushConstants,
+        VkDeviceAddress frameUniformsAddr
     ) noexcept;
 
     Camera m_camera;
@@ -141,6 +144,8 @@ private:
     std::unique_ptr<rhi::Swapchain> m_swapchain;
     std::unique_ptr<rhi::FrameManager> m_frameManager;
     std::unique_ptr<rhi::TransferManager> m_transferManager;
+    std::unique_ptr<rhi::BindlessHeap> m_bindlessHeap;
+    std::unique_ptr<rhi::Buffer> m_frameUniformsBuffer;
     std::unique_ptr<VisibilityPass> m_visibilityPass;
     std::unique_ptr<ResolvePass> m_resolvePass;
     std::unique_ptr<BlitPass> m_blitPass;
@@ -152,6 +157,7 @@ private:
     std::unique_ptr<MeshletModel> m_model;
     std::array<std::unique_ptr<MeshletModel>, rhi::k_MaxFramesInFlight> m_retiredModels;
     std::vector<VkBuffer> m_pendingAcquireBuffers;
+    std::vector<rhi::PendingImageAcquire> m_pendingAcquireImages;
 
     struct AsyncLoadState;
     std::unique_ptr<AsyncLoadState> m_asyncState;

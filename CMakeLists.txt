@@ -71,7 +71,7 @@ FetchContent_MakeAvailable(volk)
 FetchContent_Declare(
     meshoptimizer
     GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
-    GIT_TAG        v1.2
+    GIT_TAG        v1.3
 )
 FetchContent_MakeAvailable(meshoptimizer)
 target_compile_options(meshoptimizer PRIVATE
@@ -337,6 +337,7 @@ add_library(vpx_renderer STATIC
     src/renderer/scene/meshlet.cpp
     src/renderer/scene/camera.cpp
     src/renderer/scene/meshlet_model.cpp
+    src/renderer/scene/meshlet_model_materials.cpp
     src/renderer/scene/meshlet_culler.cpp
     src/renderer/targets/visibility_buffer.cpp
     src/renderer/targets/hdr_color_buffer.cpp

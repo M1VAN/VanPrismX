@@ -2,17 +2,15 @@ struct TaskPayload {
     uint meshletIndices[32];
 };
 
-struct MeshVertex {
+struct VertexPosition {
     float3 position;
-    float2 uv;
-    float3 normal;
 };
 
 struct Meshlet {
     uint vertexOffset;
     uint triangleOffset;
-    uint vertexCount;
-    uint triangleCount;
+    uint packedCountsAndMaterial; // [vertexCount:8 | triangleCount:8 | materialIndex:16]
+    uint flags;
 };
 
 struct MeshletPushConstants {
@@ -68,9 +66,12 @@ void main(
     Meshlet* meshlets = (Meshlet*)pushConstants.meshletBufferAddress;
     Meshlet meshlet = meshlets[meshletID];
 
-    SetMeshOutputCounts(meshlet.vertexCount, meshlet.triangleCount);
+    uint vertexCount   = meshlet.packedCountsAndMaterial & 0xFFu;
+    uint triangleCount = (meshlet.packedCountsAndMaterial >> 8u) & 0xFFu;
 
-    MeshVertex* globalVertices = (MeshVertex*)pushConstants.vertexBufferAddress;
+    SetMeshOutputCounts(vertexCount, triangleCount);
+
+    VertexPosition* globalPositions = (VertexPosition*)pushConstants.vertexBufferAddress;
     uint* meshletVertices = (uint*)pushConstants.meshletVerticesAddress;
     uint* triWords = (uint*)pushConstants.meshletTrianglesAddress;
 
@@ -78,10 +79,9 @@ void main(
     [unroll]
     for (uint vIter = 0u; vIter < 2u; ++vIter) {
         uint vIdx = threadID + (vIter * 32u);
-        if (vIdx < meshlet.vertexCount) {
+        if (vIdx < vertexCount) {
             uint globalIndex = meshletVertices[meshlet.vertexOffset + vIdx];
-            // Dereference ONLY .position (12B)
-            float3 pos = globalVertices[globalIndex].position;
+            float3 pos = globalPositions[globalIndex].position;
             vertices[vIdx].position = mul(pushConstants.modelViewProjection, float4(pos, 1.0));
             vertices[vIdx].meshletID = meshletID;
         }
@@ -92,7 +92,7 @@ void main(
     for (uint tIter = 0u; tIter < 4u; ++tIter) {
         uint batchTriStart = tIter * 32u;
         // Warp-uniform early exit when meshlet has fewer than 32/64/96 triangles
-        if (batchTriStart >= meshlet.triangleCount) {
+        if (batchTriStart >= triangleCount) {
             break;
         }
 
@@ -101,7 +101,7 @@ void main(
         uint baseByteRem = batchByteOffset & 3u;
 
         // Exact number of 32-bit words spanned by valid triangles in this batch (max 25)
-        uint remainingTris = min(32u, meshlet.triangleCount - batchTriStart);
+        uint remainingTris = min(32u, triangleCount - batchTriStart);
         uint validWords = (baseByteRem + (remainingTris * 3u) + 3u) >> 2u;
 
         // Single coalesced LDG.E.U32 across active lanes (prevents OOB reads on final meshlet)
@@ -117,7 +117,7 @@ void main(
         uint packedTri = (byteShift == 0u) ? wLo : ((wLo >> byteShift) | (wHi << (32u - byteShift)));
 
         uint triIdx = batchTriStart + threadID;
-        if (triIdx < meshlet.triangleCount) {
+        if (triIdx < triangleCount) {
             triangles[triIdx] = uint3(
                 packedTri & 0xFFu,
                 (packedTri >> 8u) & 0xFFu,

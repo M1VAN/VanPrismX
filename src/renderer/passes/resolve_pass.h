@@ -30,34 +30,16 @@ struct ResolvePassParams {
     VisibilityBuffer& visibilityBuffer;
     HdrColorBuffer& hdrColorBuffer;
 
-    // Camera & Transform
-    glm::mat4 modelViewProjection{ 1.0f };
-    glm::mat4 modelMatrix{ 1.0f };
+    VkDeviceAddress frameUniformsAddress = 0;
     VkExtent2D screenExtent{ 0, 0 };
-
-    // 64-bit Buffer Device Adresses (BDA)
-    VkDeviceAddress globalVerticesAddress = 0;
-    VkDeviceAddress meshletsAddress = 0;
-    VkDeviceAddress meshletVerticesAddress = 0;
-    VkDeviceAddress meshletTrianglesAddress = 0;
-
-    // Telemetry & Debug
-    uint32_t debugMode = 0; // 0: Shaded, 1: Clusters, 2: Normals, 3: Barycentrics
     TracyVkCtx gpuProfileCtx = nullptr;
 };
 
-struct alignas(16) ResolvePushConstants {
-    glm::mat4 modelViewProjection;
-    glm::mat4 modelMatrix;
-    uint64_t globalVerticesAddress;
-    uint64_t meshletsAddress;
-    uint64_t meshletVerticesAddress;
-    uint64_t meshletTrianglesAddress;
-    glm::uvec2 screenExtent;
-    uint32_t debugMode = 0;
-    uint32_t padding = 0;
+struct alignas(8) ResolvePushConstants {
+    uint64_t frameUniformsAddr = 0;
+    glm::uvec2 screenExtent{ 0, 0 };
 };
-static_assert(sizeof(ResolvePushConstants) == 176, "ResolvePushConstants must be exactly 176 bytes");
+static_assert(sizeof(ResolvePushConstants) == 16, "ResolvePushConstants must be exactly 16 bytes");
 
 // Pass Creation Info
 struct ResolvePassCreateInfo {

@@ -158,15 +158,8 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
     );
 
     ResolvePushConstants pushConstants{
-        .modelViewProjection = params.modelViewProjection,
-        .modelMatrix = params.modelMatrix,
-        .globalVerticesAddress = params.globalVerticesAddress,
-        .meshletsAddress = params.meshletsAddress,
-        .meshletVerticesAddress = params.meshletVerticesAddress,
-        .meshletTrianglesAddress = params.meshletTrianglesAddress,
-        .screenExtent = { params.screenExtent.width, params.screenExtent.height },
-        .debugMode = params.debugMode,
-        .padding = 0
+        .frameUniformsAddr = params.frameUniformsAddress,
+        .screenExtent = { params.screenExtent.width, params.screenExtent.height }
     };
 
     vkCmdPushConstants(

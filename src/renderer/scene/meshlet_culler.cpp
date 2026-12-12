@@ -213,7 +213,7 @@ MeshletPushConstants MeshletCuller::Prepare(
     return MeshletPushConstants{
         .modelViewProjection = mvp,
         .modelMatrix = modelMatrix,
-        .vertexBufferAddress = model.GetVertexBufferAddress(),
+        .vertexBufferAddress = model.GetVertexPositionBufferAddress(),
         .meshletBufferAddress = model.GetMeshletBufferAddress(),
         .meshletVerticesAddress = model.GetMeshletVerticesAddress(),
         .meshletTrianglesAddress = model.GetMeshletTrianglesAddress(),
