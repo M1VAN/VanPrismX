@@ -161,7 +161,14 @@ set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders")
 set(SHADER_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
-set(SHADER_COMMON_FILES "")
+set(SHADER_COMMON_FILES
+    "${SHADER_SRC_DIR}/common/gpu_types.slang"
+    "${SHADER_SRC_DIR}/common/bindless.slang"
+    "${SHADER_SRC_DIR}/common/barycentrics.slang"
+    "${SHADER_SRC_DIR}/common/pbr.slang"
+    "${SHADER_SRC_DIR}/common/ibl.slang"
+    "${SHADER_SRC_DIR}/common/tonemap.slang"
+)
 
 function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
     set(SLANG_DEPFILE "${SHADER_BIN_DIR}/${OUTPUT_FILE}.d")
@@ -198,6 +205,9 @@ vpx_add_slang_shader("meshlet.task.slang"           amplification "meshlet.task.
 vpx_add_slang_shader("meshlet.mesh.slang"           mesh          "meshlet.mesh.spv")
 vpx_add_slang_shader("meshlet.frag.slang"           fragment      "meshlet.frag.spv")
 vpx_add_slang_shader("visbuffer_resolve.comp.slang" compute       "visbuffer_resolve.comp.spv")
+vpx_add_slang_shader("dfg_lut.comp.slang"           compute       "dfg_lut.comp.spv")
+vpx_add_slang_shader("fullscreen.mesh.slang"        mesh          "fullscreen.mesh.spv")
+vpx_add_slang_shader("tonemap.frag.slang"           fragment      "tonemap.frag.spv")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -205,6 +215,9 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/meshlet.mesh.spv"
         "${SHADER_BIN_DIR}/meshlet.frag.spv"
         "${SHADER_BIN_DIR}/visbuffer_resolve.comp.spv"
+        "${SHADER_BIN_DIR}/dfg_lut.comp.spv"
+        "${SHADER_BIN_DIR}/fullscreen.mesh.spv"
+        "${SHADER_BIN_DIR}/tonemap.frag.spv"
 )
 
 # ============================================================
@@ -342,8 +355,9 @@ add_library(vpx_renderer STATIC
     src/renderer/targets/visibility_buffer.cpp
     src/renderer/targets/hdr_color_buffer.cpp
     src/renderer/passes/resolve_pass.cpp
+    src/renderer/passes/dfg_lut_generator.cpp
     src/renderer/passes/visibility_pass.cpp
-    src/renderer/passes/blit_pass.cpp
+    src/renderer/passes/tonemap_pass.cpp
     src/renderer/passes/ui_pass.cpp
 )
 target_include_directories(vpx_renderer PUBLIC src include)
