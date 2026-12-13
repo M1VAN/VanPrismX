@@ -14,10 +14,11 @@
 #include "renderer/scene/meshlet_model.h"
 #include "renderer/scene/meshlet_culler.h"
 #include "renderer/passes/resolve_pass.h"
+#include "renderer/passes/dfg_lut_generator.h"
 #include "renderer/targets/visibility_buffer.h"
 #include "renderer/targets/hdr_color_buffer.h"
 #include "renderer/passes/visibility_pass.h"
-#include "renderer/passes/blit_pass.h"
+#include "renderer/passes/tonemap_pass.h"
 #include "renderer/passes/ui_pass.h"
 
 #include <volk.h>
@@ -148,10 +149,11 @@ private:
     std::unique_ptr<rhi::Buffer> m_frameUniformsBuffer;
     std::unique_ptr<VisibilityPass> m_visibilityPass;
     std::unique_ptr<ResolvePass> m_resolvePass;
-    std::unique_ptr<BlitPass> m_blitPass;
+    std::unique_ptr<ToneMapPass> m_toneMapPass;
     std::unique_ptr<UiPass> m_uiPass;
     std::unique_ptr<ui::ImGuiLayer> m_imguiLayer;
     TracyVkCtx m_tracyGpuCtx = nullptr;
+    DfgLutAsset m_dfgLut;
 
     // Scene & GPU-Driven Culling
     std::unique_ptr<MeshletModel> m_model;
@@ -167,7 +169,9 @@ private:
     // Render Targets
     std::unique_ptr<VisibilityBuffer> m_visibilityBuffer;
     std::unique_ptr<HdrColorBuffer> m_hdrSceneColor;
-    uint32_t m_debugMode = 0; // 0: Shaded, 1: Clusters, 2: Normals, 3: Barycentrics
+    uint32_t m_debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace
+    uint32_t m_toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
+    float m_exposureEV = 0.0f;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;

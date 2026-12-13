@@ -30,6 +30,7 @@ struct ResolvePassParams {
     VisibilityBuffer& visibilityBuffer;
     HdrColorBuffer& hdrColorBuffer;
 
+    VkDescriptorSet bindlessDescriptorSet = VK_NULL_HANDLE;
     VkDeviceAddress frameUniformsAddress = 0;
     VkExtent2D screenExtent{ 0, 0 };
     TracyVkCtx gpuProfileCtx = nullptr;
@@ -44,6 +45,7 @@ static_assert(sizeof(ResolvePushConstants) == 16, "ResolvePushConstants must be 
 // Pass Creation Info
 struct ResolvePassCreateInfo {
     std::filesystem::path shaderPath = "shaders/visbuffer_resolve.comp.spv";
+    VkDescriptorSetLayout bindlessSetLayout = VK_NULL_HANDLE;
     std::string_view debugName = "VisibilityResolvePass";
 };
 

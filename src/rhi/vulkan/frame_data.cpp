@@ -180,12 +180,12 @@ VkResult FrameManager::SubmitFrame(VkQueue graphicsQueue, VkSemaphore renderFini
     m_timelineCounter++;
     currentFrame.timelineTargetValue = m_timelineCounter;
 
-    // Wait for Swapchain Image Available before BlitPass transitions/writes the swapchain image
+    // Wait for Swapchain Image Available before ToneMapPass transitions/writes the swapchain image
     VkSemaphoreSubmitInfo waitSemaphoreInfo{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
         .semaphore = currentFrame.imageAvailableSemaphore,
         .value = 0,
-        .stageMask = VK_PIPELINE_STAGE_2_BLIT_BIT
+        .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
     };
 
     // Signal Both Per-Image Binary Semaphore (for WSI Present) and Timeline Semaphore (for CPU Sync)

@@ -59,8 +59,13 @@ ResolvePass::InitInternal(
     m_context = &context;
     m_debugName = info.debugName;
 
-    // Binding 0: visibilityTexture (Sampled Image)
-    // Binding 1: outputHdrTexture (Storage Image)
+    // Set 0: Global BindlessHeap (external layout)
+    // Set 1: Push Descriptors (Binding 0 = visibilityTexture, Binding 1 = outputHdrTexture)
+    std::vector<VkDescriptorSetLayout> externalLayouts;
+    if (info.bindlessSetLayout != VK_NULL_HANDLE) {
+        externalLayouts.push_back(info.bindlessSetLayout);
+    }
+
     rhi::ComputePipelineCreateInfo compInfo{
         .shaderPath = info.shaderPath,
         .entryPoint = "main",
@@ -81,6 +86,7 @@ ResolvePass::InitInternal(
                 .pImmutableSamplers = nullptr
             }
         },
+        .externalDescriptorSetLayouts = std::move(externalLayouts),
         .pushConstantSize = sizeof(ResolvePushConstants),
         .debugName = info.debugName
     };
@@ -109,6 +115,19 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
     params.hdrColorBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_GENERAL);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline->GetHandle());
+
+    if (params.bindlessDescriptorSet != VK_NULL_HANDLE) {
+        vkCmdBindDescriptorSets(
+            cmd,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            m_pipeline->GetLayout(),
+            0,
+            1,
+            &params.bindlessDescriptorSet,
+            0,
+            nullptr
+        );
+    }
 
     VkDescriptorImageInfo visImageInfo{
         .sampler = VK_NULL_HANDLE,
@@ -148,11 +167,12 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         }
     };
 
+    const uint32_t pushSetIndex = (params.bindlessDescriptorSet != VK_NULL_HANDLE) ? 1u : 0u;
     vkCmdPushDescriptorSetKHR(
         cmd,
         VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipeline->GetLayout(),
-        0,
+        pushSetIndex,
         2,
         descriptorWrites
     );

@@ -55,10 +55,11 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_frameUniformsBuffer(std::move(other.m_frameUniformsBuffer))
     , m_visibilityPass(std::move(other.m_visibilityPass))
     , m_resolvePass(std::move(other.m_resolvePass))
-    , m_blitPass(std::move(other.m_blitPass))
+    , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
     , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
+    , m_dfgLut(std::move(other.m_dfgLut))
     , m_model(std::move(other.m_model))
     , m_retiredModels(std::move(other.m_retiredModels))
     , m_pendingAcquireBuffers(std::move(other.m_pendingAcquireBuffers))
@@ -67,6 +68,9 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_culler(std::move(other.m_culler))
     , m_visibilityBuffer(std::move(other.m_visibilityBuffer))
     , m_hdrSceneColor(std::move(other.m_hdrSceneColor))
+    , m_debugMode(other.m_debugMode)
+    , m_toneMapMode(other.m_toneMapMode)
+    , m_exposureEV(other.m_exposureEV)
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized)
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -96,10 +100,11 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_frameUniformsBuffer = std::move(other.m_frameUniformsBuffer);
         m_visibilityPass = std::move(other.m_visibilityPass);
         m_resolvePass = std::move(other.m_resolvePass);
-        m_blitPass = std::move(other.m_blitPass);
+        m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
         m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
+        m_dfgLut = std::move(other.m_dfgLut);
 
         m_model = std::move(other.m_model);
         m_retiredModels = std::move(other.m_retiredModels);
@@ -109,6 +114,9 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_culler = std::move(other.m_culler);
         m_visibilityBuffer = std::move(other.m_visibilityBuffer);
         m_hdrSceneColor = std::move(other.m_hdrSceneColor);
+        m_debugMode = other.m_debugMode;
+        m_toneMapMode = other.m_toneMapMode;
+        m_exposureEV = other.m_exposureEV;
 
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
@@ -157,15 +165,17 @@ void Renderer::Shutdown() noexcept {
     }
     m_pendingAcquireBuffers.clear();
     m_pendingAcquireImages.clear();
+    m_dfgLut.image.reset();
+    m_dfgLut.handle = {};
     m_frameUniformsBuffer.reset();
     m_bindlessHeap.reset();
     m_visibilityBuffer.reset();
     m_hdrSceneColor.reset();
 
-    // 4. Destroy Graphics Pipeline (frees VkPipeline and VkPipelineLayout)
+    // 4. Destroy Graphics & Compute Pipelines (frees VkPipeline and VkPipelineLayout)
     m_visibilityPass.reset();
     m_resolvePass.reset();
-    m_blitPass.reset();
+    m_toneMapPass.reset();
     m_uiPass.reset();
 
     // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
@@ -275,6 +285,18 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_bindlessHeap = std::move(bindlessResult.value());
 
+    // 3c2. Generate Startup 128x128 GGX Split-Sum DFG BRDF LUT
+    auto dfgRes = GenerateDfgLut(
+        *m_context,
+        *m_bindlessHeap,
+        std::filesystem::path(VPX_SHADER_DIR) / "dfg_lut.comp.spv"
+    );
+    if (!dfgRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to generate DFG BRDF LUT: {}", DfgLutErrorToString(dfgRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_dfgLut = std::move(dfgRes.value());
+
     // 3d. Allocate ring-buffered GpuFrameUniforms Upload BDA buffer
     auto frameUboRes = rhi::Buffer::Create({
         .context = m_context.get(),
@@ -327,9 +349,10 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_hdrSceneColor = std::move(hdrResult.value());
 
-    // Create Visibility Buffer Resolve Pass
+    // Create Visibility Buffer Resolve Pass (Set 0 = BindlessHeap, Set 1 = Push Descriptors)
     auto resolvePassRes = ResolvePass::Create(*m_context, {
         .shaderPath = std::filesystem::path(VPX_SHADER_DIR) / "visbuffer_resolve.comp.spv",
+        .bindlessSetLayout = m_bindlessHeap->GetLayout(),
         .debugName = "VisibilityResolvePass"
     });
     if (!resolvePassRes.has_value()) {
@@ -338,15 +361,18 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_resolvePass = std::move(resolvePassRes.value());
 
-    // Create HDR to Swapchain Blit Pass
-    auto blitPassRes = BlitPass::Create(*m_context, {
-        .debugName = "HdrToSwapchainBlitPass"
+    // Create Mesh-Shader ToneMap Pass (replaces BlitPass)
+    auto toneMapPassRes = ToneMapPass::Create(*m_context, {
+        .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "fullscreen.mesh.spv",
+        .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "tonemap.frag.spv",
+        .colorFormat = m_swapchain->GetImageFormat(),
+        .debugName = "HdrToneMapPass"
     });
-    if (!blitPassRes.has_value()) {
-        VPX_LOG_FATAL(Render, "Failed to create BlitPass: {}", BlitPassErrorToString(blitPassRes.error()));
-        return std::unexpected(RendererError::InitializationFailed);
+    if (!toneMapPassRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create ToneMapPass: {}", ToneMapPassErrorToString(toneMapPassRes.error()));
+        return std::unexpected(RendererError::PipelineCreationFailed);
     }
-    m_blitPass = std::move(blitPassRes.value());
+    m_toneMapPass = std::move(toneMapPassRes.value());
 
     auto modelRes = MeshletModel::LoadFromFile(
         *m_context,
@@ -526,7 +552,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .viewProj = mvp,
         .invViewProj = glm::inverse(mvp),
         .modelMatrix = model,
-        .cameraPosAndExposure = glm::vec4(m_camera.GetPosition(), 0.0f),
+        .cameraPosAndExposure = glm::vec4(m_camera.GetPosition(), m_exposureEV),
         .sunDirAndIntensity = glm::vec4(glm::normalize(glm::vec3(0.577f, 0.707f, 0.408f)), 3.0f),
         .sunColorAndSkyFallback = glm::vec4(1.0f, 0.96f, 0.90f, 1.0f),
         .vertexPositionsAddr = m_model->GetVertexPositionBufferAddress(),
@@ -538,10 +564,10 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .materialsAddr = m_model->GetMaterialBufferAddress(),
         .cullingParamsAddr = pushConstants.cullingParamsAddress,
         .cullingOutputAddr = pushConstants.cullingOutputAddress,
-        .dfgLutTexIdx = 0,
+        .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .prefilteredEnvCubemapIdx = 0,
         .debugMode = m_debugMode,
-        .toneMapMode = 0,
+        .toneMapMode = m_toneMapMode,
         .totalMeshlets = m_model->GetTotalMeshlets(),
         .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
         .maskMeshletCount = m_model->GetMaskMeshletCount(),
@@ -730,21 +756,24 @@ void Renderer::RecordRenderPasses(
     });
     m_culler->RecordTelemetryCopy(cmd, frameIndex);
 
-    // 2. Resolve Pass
+    // 2. Resolve Pass (Set 0 = BindlessHeap, Set 1 = Push Descriptors)
     m_resolvePass->Execute(cmd, ResolvePassParams{
         .visibilityBuffer = *m_visibilityBuffer,
         .hdrColorBuffer = *m_hdrSceneColor,
+        .bindlessDescriptorSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
         .frameUniformsAddress = frameUniformsAddr,
         .screenExtent = extent,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
-    // 3. Blit Pass
-    m_blitPass->Execute(cmd, BlitPassParams{
+    // 3. ToneMap Pass (Mesh Shader Fullscreen Triangle -> Swapchain COLOR_ATTACHMENT_OPTIMAL)
+    m_toneMapPass->Execute(cmd, ToneMapPassParams{
         .srcHdrColor = *m_hdrSceneColor,
         .dstSwapchainImage = colorImage,
+        .dstSwapchainImageView = colorView,
         .dstExtent = extent,
-        .filter = VK_FILTER_LINEAR,
+        .exposureEV = m_exposureEV,
+        .toneMapMode = m_toneMapMode,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
