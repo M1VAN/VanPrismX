@@ -46,6 +46,12 @@ struct CullingDiagnosticsInfo {
     bool freezeCullingView = false;
 };
 
+struct RenderDiagnosticsInfo {
+    uint32_t debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace
+    uint32_t toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
+    float exposureEV = 0.0f;  // [-4.0, +4.0]
+};
+
 class ImGuiLayer final {
 private:
     struct PrivateToken { explicit PrivateToken() = default; };
@@ -83,7 +89,7 @@ public:
         std::string_view gpuName,
         CameraDiagnosticsInfo* cameraInfo = nullptr,
         CullingDiagnosticsInfo* cullingInfo = nullptr,
-        uint32_t* debugMode = nullptr
+        RenderDiagnosticsInfo* renderInfo = nullptr
     ) noexcept;
 
 private:

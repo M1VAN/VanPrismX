@@ -42,7 +42,7 @@ struct MeshletCullerSettings {
 };
 
 struct MeshletCullerCreateInfo {
-    uint32_t maxDrawCount = 1; // Upper bound for indirect commands
+    uint32_t maxDrawCount = 2; // Slot 0: Opaque, Slot 1: Alpha-Mask
     std::string_view debugName = "MeshletCuller";
 };
 
@@ -77,23 +77,21 @@ public:
         uint32_t frameIndex,
         const Camera& camera,
         const MeshletModel& model,
-        const glm::mat4& mvp,
-        const glm::mat4& modelMatrix,
-        float time
+        VkDeviceAddress frameUniformsAddr
     ) noexcept;
 
-    // Buffers for vkCmdDrawMeshTasksIndirectCountEXT
+    // Buffers for vkCmdDrawMeshTasksIndirectCountEXT (slot 0 = Opaque, slot 1 = Mask)
     [[nodiscard]] VkBuffer GetIndirectCommandBuffer() const noexcept {
         return m_indirectBuffer ? m_indirectBuffer->GetHandle() : VK_NULL_HANDLE;
     }
     [[nodiscard]] VkBuffer GetCountBuffer() const noexcept {
         return m_countBuffer ? m_countBuffer->GetHandle() : VK_NULL_HANDLE;
     }
-    [[nodiscard]] VkDeviceSize GetIndirectOffset(uint32_t frameIndex) const noexcept {
-        return static_cast<VkDeviceSize>(frameIndex) * m_maxDrawCount * sizeof(VkDrawMeshTasksIndirectCommandEXT);
+    [[nodiscard]] VkDeviceSize GetIndirectOffset(uint32_t frameIndex, uint32_t slot = 0) const noexcept {
+        return (static_cast<VkDeviceSize>(frameIndex) * m_maxDrawCount + slot) * sizeof(VkDrawMeshTasksIndirectCommandEXT);
     }
-    [[nodiscard]] static constexpr VkDeviceSize GetCountOffset(uint32_t frameIndex) noexcept {
-        return frameIndex * k_SlotAlignment;
+    [[nodiscard]] VkDeviceSize GetCountOffset(uint32_t frameIndex, uint32_t slot = 0) const noexcept {
+        return (static_cast<VkDeviceSize>(frameIndex) * m_maxDrawCount + slot) * k_SlotAlignment;
     }
     [[nodiscard]] uint32_t GetMaxDrawCount() const noexcept { return m_maxDrawCount; }
 

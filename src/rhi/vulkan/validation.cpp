@@ -100,23 +100,30 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
     outChain.debugMessengerInfo = BuildMessengerCreateInfo();
     outChain.pNext = &outChain.debugMessengerInfo;
 
-    if (config.enableSyncValidation && HasInstanceExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
-        outChain.syncValSettings = {{
-            { k_ValidationLayerName, "validate_sync",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
-            { k_ValidationLayerName, "syncval_full_validation",           VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
-            { k_ValidationLayerName, "syncval_shader_accesses_heuristic", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue },
-            { k_ValidationLayerName, "thread_safety",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue }
-        }};
+    const bool wantLayerSettings = config.enableSyncValidation || config.enableGpuAssistedValidation;
+    if (wantLayerSettings && HasInstanceExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+        outChain.layerSettings.clear();
+        if (config.enableSyncValidation) {
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "validate_sync",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "syncval_full_validation",           VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "syncval_shader_accesses_heuristic", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "thread_safety",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            m_syncValidationEnabled = true;
+            VPX_LOG_INFO(RHI, "Vulkan Synchronization Validation (SyncVal) enabled via VK_EXT_layer_settings");
+        }
+        if (config.enableGpuAssistedValidation) {
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_enable",            VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_descriptor_checks", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            VPX_LOG_INFO(RHI, "Vulkan GPU-Assisted Validation (GPU-AV) enabled via VK_EXT_layer_settings");
+        }
         outChain.layerSettingsInfo = VkLayerSettingsCreateInfoEXT{
             .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
             .pNext = &outChain.debugMessengerInfo,
-            .settingCount = static_cast<uint32_t>(outChain.syncValSettings.size()),
-            .pSettings = outChain.syncValSettings.data()
+            .settingCount = static_cast<uint32_t>(outChain.layerSettings.size()),
+            .pSettings = outChain.layerSettings.data()
         };
         outExtensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
         outChain.pNext = &outChain.layerSettingsInfo;
-        m_syncValidationEnabled = true;
-        VPX_LOG_INFO(RHI, "Vulkan Synchronization Validation (SyncVal) enabled via VK_EXT_layer_settings");
     }
 
     return {};

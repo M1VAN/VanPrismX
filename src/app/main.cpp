@@ -70,9 +70,10 @@ int main(int argc, char** argv) {
         .appName = "VanPrismX Engine",
         .vsync = true,
         .enableValidationLayers = true,
-        .forceValidationInRelease = cliOpts->requireValidation,
+        .forceValidationInRelease = cliOpts->requireValidation || cliOpts->gpuAv,
         .requireValidationLayers = cliOpts->requireValidation,
         .enableSyncValidation = cliOpts->syncVal,
+        .enableGpuAssistedValidation = cliOpts->gpuAv,
         .validationErrorCounter = &validationErrors
     };
 

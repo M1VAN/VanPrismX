@@ -235,7 +235,7 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
     }
 }
 
-void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, uint32_t* debugMode) noexcept {
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo) noexcept {
     (void)frameTimeMs;
     (void)fps;
 
@@ -257,14 +257,35 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
         ImGui::Text("Frame Time: %.2f ms", smoothedMs);
         ImGui::Text("FPS: %.1f", smoothedFps);
 
-        // Render Mode Debug Dropdown
-        if (debugMode) {
+        // Render & Post-Processing Controls
+        if (renderInfo) {
             ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Render Mode");
-            const char* modes[] = { "Shaded", "Meshlet Clusters", "World Normals", "Barycentrics" };
-            int currentMode = static_cast<int>(*debugMode);
-            if (ImGui::Combo("View", &currentMode, modes, 4)) {
-                *debugMode = static_cast<uint32_t>(currentMode);
+            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "PBR & Post-Process");
+            const char* debugModes[] = {
+                "PBR Shaded",
+                "Meshlet Clusters",
+                "World Normals",
+                "Barycentrics",
+                "Base Albedo",
+                "ORM (AO/Rough/Metal)",
+                "Mip-LOD Heatmap",
+                "Tangent Frame",
+                "White Furnace"
+            };
+            int currentDebug = static_cast<int>(renderInfo->debugMode);
+            if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
+                renderInfo->debugMode = static_cast<uint32_t>(currentDebug);
+            }
+
+            const char* toneMappers[] = { "Khronos PBR Neutral", "AgX", "ACES" };
+            int currentToneMap = static_cast<int>(renderInfo->toneMapMode);
+            if (ImGui::Combo("Tone Mapper", &currentToneMap, toneMappers, static_cast<int>(std::size(toneMappers)))) {
+                renderInfo->toneMapMode = static_cast<uint32_t>(currentToneMap);
+            }
+
+            ImGui::SliderFloat("Exposure (EV)", &renderInfo->exposureEV, -4.0f, 4.0f, "%.2f EV");
+            if (ImGui::Button("Reset Exposure")) {
+                renderInfo->exposureEV = 0.0f;
             }
         }
 

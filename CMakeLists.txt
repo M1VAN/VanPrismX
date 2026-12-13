@@ -204,6 +204,8 @@ endfunction()
 vpx_add_slang_shader("meshlet.task.slang"           amplification "meshlet.task.spv")
 vpx_add_slang_shader("meshlet.mesh.slang"           mesh          "meshlet.mesh.spv")
 vpx_add_slang_shader("meshlet.frag.slang"           fragment      "meshlet.frag.spv")
+vpx_add_slang_shader("meshlet_mask.mesh.slang"      mesh          "meshlet_mask.mesh.spv")
+vpx_add_slang_shader("meshlet_mask.frag.slang"      fragment      "meshlet_mask.frag.spv")
 vpx_add_slang_shader("visbuffer_resolve.comp.slang" compute       "visbuffer_resolve.comp.spv")
 vpx_add_slang_shader("dfg_lut.comp.slang"           compute       "dfg_lut.comp.spv")
 vpx_add_slang_shader("fullscreen.mesh.slang"        mesh          "fullscreen.mesh.spv")
@@ -214,6 +216,8 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/meshlet.task.spv"
         "${SHADER_BIN_DIR}/meshlet.mesh.spv"
         "${SHADER_BIN_DIR}/meshlet.frag.spv"
+        "${SHADER_BIN_DIR}/meshlet_mask.mesh.spv"
+        "${SHADER_BIN_DIR}/meshlet_mask.frag.spv"
         "${SHADER_BIN_DIR}/visbuffer_resolve.comp.spv"
         "${SHADER_BIN_DIR}/dfg_lut.comp.spv"
         "${SHADER_BIN_DIR}/fullscreen.mesh.spv"
