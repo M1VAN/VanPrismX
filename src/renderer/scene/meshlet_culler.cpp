@@ -128,7 +128,7 @@ std::expected<void, MeshletCullerError> MeshletCuller::AllocateBuffers(const rhi
 
     auto cntRes = rhi::Buffer::Create({
         .context = &context,
-        .size = rhi::k_MaxFramesInFlight * k_SlotAlignment,
+        .size = rhi::k_MaxFramesInFlight * m_maxDrawCount * k_SlotAlignment,
         .usage = k_IndirectUsage,
         .memoryType = rhi::BufferMemoryType::Upload,
         .debugName = m_debugName + "_DrawCountBuffer"
@@ -159,11 +159,9 @@ uint32_t MeshletCuller::ReadbackTelemetry(uint32_t frameIndex) noexcept {
 MeshletPushConstants MeshletCuller::Prepare(
     VkCommandBuffer cmd,
     uint32_t frameIndex,
-    const Camera &camera,
-    const MeshletModel &model,
-    const glm::mat4 &mvp,
-    const glm::mat4 &modelMatrix,
-    float time
+    const Camera& camera,
+    const MeshletModel& model,
+    VkDeviceAddress frameUniformsAddr
 ) noexcept {
     VPX_PROFILE_ZONE_COLOR("MeshletCuller::Prepare", ::vpx::profile_color::Renderer);
 
@@ -178,17 +176,31 @@ MeshletPushConstants MeshletCuller::Prepare(
     m_cullingParamsBuffer->Upload(&m_frozenCullingParams, sizeof(GpuCullingParams), frameIndex * sizeof(GpuCullingParams));
     vkCmdFillBuffer(cmd, m_cullingOutputBuffer->GetHandle(), frameIndex * k_SlotAlignment, sizeof(GpuCullingOutputs), 0);
 
-    const uint32_t totalMeshlets = model.GetTotalMeshlets();
-    const VkDrawMeshTasksIndirectCommandEXT indirectCmd{
-        .groupCountX = (totalMeshlets + 31u) / 32u,
+    // Slot 0: Opaque meshlets [0 .. opaqueCount)
+    const uint32_t opaqueCount = model.GetOpaqueMeshletCount();
+    const VkDrawMeshTasksIndirectCommandEXT opaqueCmd{
+        .groupCountX = (opaqueCount + 31u) / 32u,
         .groupCountY = 1u,
         .groupCountZ = 1u
     };
-    const uint32_t drawCount = (totalMeshlets > 0) ? 1u : 0u;
-    m_indirectBuffer->Upload(&indirectCmd, sizeof(indirectCmd), GetIndirectOffset(frameIndex));
-    m_countBuffer->Upload(&drawCount, sizeof(drawCount), GetCountOffset(frameIndex));
+    const uint32_t opaqueDrawCount = (opaqueCount > 0u) ? 1u : 0u;
+    m_indirectBuffer->Upload(&opaqueCmd, sizeof(opaqueCmd), GetIndirectOffset(frameIndex, 0u));
+    m_countBuffer->Upload(&opaqueDrawCount, sizeof(opaqueDrawCount), GetCountOffset(frameIndex, 0u));
 
-    // Synchronize host uploads (culling params + indirect cmd/count) and transfer fill (telemetry reset)
+    // Slot 1: Alpha-Mask meshlets [opaqueCount .. opaqueCount + maskCount)
+    if (m_maxDrawCount >= 2u) {
+        const uint32_t maskCount = model.GetMaskMeshletCount();
+        const VkDrawMeshTasksIndirectCommandEXT maskCmd{
+            .groupCountX = (maskCount + 31u) / 32u,
+            .groupCountY = 1u,
+            .groupCountZ = 1u
+        };
+        const uint32_t maskDrawCount = (maskCount > 0u) ? 1u : 0u;
+        m_indirectBuffer->Upload(&maskCmd, sizeof(maskCmd), GetIndirectOffset(frameIndex, 1u));
+        m_countBuffer->Upload(&maskDrawCount, sizeof(maskDrawCount), GetCountOffset(frameIndex, 1u));
+    }
+
+    // Barrier: culling params + indirect cmd/count (HOST_WRITE) & telemetry clear (TRANSFER_WRITE) -> TASK/INDIRECT
     VkMemoryBarrier2 cullingBarrier{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
         .pNext = nullptr,
@@ -211,21 +223,11 @@ MeshletPushConstants MeshletCuller::Prepare(
     if (m_settings.freezeView)    cullingFlags |= (1u << 2);
 
     return MeshletPushConstants{
-        .modelViewProjection = mvp,
-        .modelMatrix = modelMatrix,
-        .vertexBufferAddress = model.GetVertexPositionBufferAddress(),
-        .meshletBufferAddress = model.GetMeshletBufferAddress(),
-        .meshletVerticesAddress = model.GetMeshletVerticesAddress(),
-        .meshletTrianglesAddress = model.GetMeshletTrianglesAddress(),
-        .meshletBoundsAddress = model.GetMeshletBoundsAddress(),
-        .cullingParamsAddress = GetCullingParamsAddress(frameIndex),
-        .cullingOutputAddress = GetCullingOutputAddress(frameIndex),
-        .time = time,
-        .totalMeshlets = totalMeshlets,
-        .instanceID = 0,
-        .materialID = 0,
+        .frameUniformsAddr = frameUniformsAddr,
+        .meshletOffset = 0u,
+        .meshletCount = opaqueCount,
         .cullingFlags = cullingFlags,
-        ._pad = 0
+        ._pad = 0u
     };
 }
 

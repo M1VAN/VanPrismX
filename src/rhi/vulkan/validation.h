@@ -24,6 +24,7 @@ struct ValidationConfig {
     bool forceValidationInRelease = false;
     bool requireValidationLayers = false;
     bool enableSyncValidation = false;
+    bool enableGpuAssistedValidation = false;
     std::atomic<uint32_t>* externalErrorCounter = nullptr;
 };
 
@@ -36,7 +37,7 @@ struct ValidationInstanceChain final {
     ValidationInstanceChain& operator=(ValidationInstanceChain&&) = delete;
 
     VkDebugUtilsMessengerCreateInfoEXT debugMessengerInfo{};
-    std::array<VkLayerSettingEXT, 4> syncValSettings{};
+    std::vector<VkLayerSettingEXT> layerSettings;
     VkLayerSettingsCreateInfoEXT layerSettingsInfo{};
     const void* pNext = nullptr;
 };

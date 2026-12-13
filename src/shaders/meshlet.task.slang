@@ -1,3 +1,6 @@
+// VanPrismX - GPU-Driven Task Shader (Frustum + Cone Backface Culling with Double-Sided Support)
+import common.gpu_types;
+
 struct MeshletBounds {
     float3 center;
     float radius;
@@ -16,107 +19,100 @@ struct GpuCullingOutputs {
 };
 
 struct MeshletPushConstants {
-    // 1. Matrices (128 bytes)
-    float4x4 modelViewProjection;
-    float4x4 modelMatrix;
-
-    // 2. 64-bit BDA Pointers (56 bytes)
-    uint64_t vertexBufferAddress;
-    uint64_t meshletBufferAddress;
-    uint64_t meshletVerticesAddress;
-    uint64_t meshletTrianglesAddress;
-    uint64_t meshletBoundsAddress;
-    uint64_t cullingParamsAddress;
-    uint64_t cullingOutputAddress;
-
-    // 3. Scene & Culling Metadata (16 bytes)
-    float time;
-    uint  totalMeshlets;
-    uint  instanceID;
-    uint  materialID;
-    uint  cullingFlags;
-    uint  _pad;
+    uint64_t frameUniformsAddr;
+    uint meshletOffset;
+    uint meshletCount;
+    uint cullingFlags;
+    uint _pad;
 };
 
-[[vk::push_constant]] MeshletPushConstants pushConstants;
+[[vk::push_constant]]
+MeshletPushConstants pushConstants;
 
 struct TaskPayload {
     uint meshletIndices[32];
 };
 
 groupshared TaskPayload s_payload;
-groupshared float4 s_planes[6]; // Shared frustum planes
-groupshared float3 s_cullingCameraPos; // Cached culling camera position
+groupshared float4 s_planes[6];
+groupshared float3 s_cullingCameraPos;
 
-// Frustum Culling (Bounding Sphere vs 6 Frustum Planes)
 bool IsFrustumVisible(float3 center, float radius) {
-    [unroll] // Flatten the loop
+    [unroll]
     for (int i = 0; i < 6; ++i) {
         if (dot(s_planes[i].xyz, center) + s_planes[i].w < -radius) {
-            return false; // Enture sphere is outside this plane
+            return false;
         }
     }
     return true;
 }
 
-// Singularity-free Cone Culling (Sphere Center & Radius formula)
 bool IsConeVisible(float3 center, float radius, float3 coneAxis, float coneCutoff, float3 cameraPos) {
-    if (coneCutoff >= 1.0) return true; // Cone covers hemisphere or more, cannot cull
+    if (coneCutoff >= 1.0) return true;
     float3 diff = center - cameraPos;
     return dot(diff, coneAxis) < (coneCutoff * length(diff) + radius);
 }
 
-[numthreads(32, 1, 1)] // 1 warp (32 threads per workgroup)
+[numthreads(32, 1, 1)]
 [shader("amplification")]
 void main(
     uint3 groupID : SV_GroupID,
     uint groupThreadID : SV_GroupIndex
 ) {
-    // 1. Thread 0 loads precomputed planes & camera position once for the whole warp
-    if (groupThreadID == 0) {
-        if (pushConstants.cullingParamsAddress != 0) {
-            GpuCullingParams* params = (GpuCullingParams*)pushConstants.cullingParamsAddress;
+    GpuFrameUniforms* frame = (GpuFrameUniforms*)pushConstants.frameUniformsAddr;
+
+    if (groupThreadID == 0u) {
+        if (frame->cullingParamsAddr != 0u) {
+            GpuCullingParams* params = (GpuCullingParams*)frame->cullingParamsAddr;
             [unroll]
             for (int i = 0; i < 6; ++i) {
-                s_planes[i] = params.frustumPlanes[i];
+                s_planes[i] = params->frustumPlanes[i];
             }
-            s_cullingCameraPos = params.cameraPos.xyz;
+            s_cullingCameraPos = params->cameraPos.xyz;
         }
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint meshletID = groupID.x * 32 + groupThreadID;
+    uint localMeshletIdx = groupID.x * 32u + groupThreadID;
+    uint meshletID = pushConstants.meshletOffset + localMeshletIdx;
     bool isVisible = false;
 
-    if (meshletID < pushConstants.totalMeshlets) {
-        // 2. Fetch Meshlet Bounds via 64-bit BDA
-        MeshletBounds* boundsArray = (MeshletBounds*)pushConstants.meshletBoundsAddress;
+    if (localMeshletIdx < pushConstants.meshletCount) {
+        MeshletBounds* boundsArray = (MeshletBounds*)frame->meshletBoundsAddr;
         MeshletBounds b = boundsArray[meshletID];
 
-        // Transform bounding sphere center to world space (shared by both Frustum & Cone culling)
-        float3 worldCenter = mul(pushConstants.modelMatrix, float4(b.center, 1.0)).xyz;
+        float3 worldCenter = mul(frame->modelMatrix, float4(b.center, 1.0)).xyz;
+        float maxScale = max(
+            length(float3(frame->modelMatrix[0][0], frame->modelMatrix[1][0], frame->modelMatrix[2][0])),
+            max(
+                length(float3(frame->modelMatrix[0][1], frame->modelMatrix[1][1], frame->modelMatrix[2][1])),
+                length(float3(frame->modelMatrix[0][2], frame->modelMatrix[1][2], frame->modelMatrix[2][2]))
+            )
+        );
+        float worldRadius = b.radius * maxScale;
 
-        // 3. Frustum Culling
         bool frustumVisible = true;
-        if ((pushConstants.cullingFlags & 1u) != 0) {
-            frustumVisible = IsFrustumVisible(worldCenter, b.radius);
+        if ((pushConstants.cullingFlags & 1u) != 0u) {
+            frustumVisible = IsFrustumVisible(worldCenter, worldRadius);
         }
 
-        // 4. Backface Cone Culling in world space
         bool coneVisible = true;
-        if ((pushConstants.cullingFlags & 2u) != 0 && frustumVisible && b.coneCutoff < 1.0) {
-            float3 worldAxis = mul((float3x3)pushConstants.modelMatrix, b.coneAxis);
-            float axisLen = length(worldAxis);
-            if (axisLen > 0.0001) {
-                worldAxis /= axisLen;
-                coneVisible = IsConeVisible(worldCenter, b.radius, worldAxis, b.coneCutoff, s_cullingCameraPos);
+        if ((pushConstants.cullingFlags & 2u) != 0u && frustumVisible && b.coneCutoff < 1.0) {
+            Meshlet* meshlets = (Meshlet*)frame->meshletsAddr;
+            bool isDoubleSided = (meshlets[meshletID].flags & k_MeshletFlagDoubleSided) != 0u;
+            if (!isDoubleSided) {
+                float3 worldAxis = mul((float3x3)frame->modelMatrix, b.coneAxis);
+                float axisLen = length(worldAxis);
+                if (axisLen > 0.0001) {
+                    worldAxis /= axisLen;
+                    coneVisible = IsConeVisible(worldCenter, worldRadius, worldAxis, b.coneCutoff, s_cullingCameraPos);
+                }
             }
         }
 
         isVisible = frustumVisible && coneVisible;
     }
 
-    // 5. Warp-Level Hardware Compaction (Zero atomics, Zero memory stalls)
     uint visibleCount = WaveActiveCountBits(isVisible);
     uint localIndex = WavePrefixCountBits(isVisible);
 
@@ -124,15 +120,12 @@ void main(
         s_payload.meshletIndices[localIndex] = meshletID;
     }
 
-    // Fences workgroup memory so all visible meshlet IDs are committed before dispatch
     GroupMemoryBarrierWithGroupSync();
 
-    // Thread 0 accumulates visible count for live telemetry
-    if (groupThreadID == 0 && pushConstants.cullingOutputAddress != 0 && visibleCount > 0) {
-        GpuCullingOutputs* outPtr = (GpuCullingOutputs*)pushConstants.cullingOutputAddress;
-        InterlockedAdd(outPtr.visibleMeshlets, visibleCount);
+    if (groupThreadID == 0u && frame->cullingOutputAddr != 0u && visibleCount > 0u) {
+        GpuCullingOutputs* outPtr = (GpuCullingOutputs*)frame->cullingOutputAddr;
+        InterlockedAdd(outPtr->visibleMeshlets, visibleCount);
     }
 
-    // 6. Emit Task: Runs Mesh Shader ONLY for visible meshlets
-    DispatchMesh(visibleCount, 1, 1, s_payload);
+    DispatchMesh(visibleCount, 1u, 1u, s_payload);
 }

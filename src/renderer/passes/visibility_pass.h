@@ -6,7 +6,6 @@
 #include "renderer/targets/visibility_buffer.h"
 
 #include <volk.h>
-#include <glm/glm.hpp>
 
 #include <cstdint>
 #include <expected>
@@ -23,39 +22,34 @@ enum class VisibilityPassError : uint8_t {
 
 [[nodiscard]] std::string_view VisibilityPassErrorToString(VisibilityPassError error) noexcept;
 
-struct alignas(16) MeshletPushConstants {
-    glm::mat4 modelViewProjection;
-    glm::mat4 modelMatrix;
-    uint64_t vertexBufferAddress;
-    uint64_t meshletBufferAddress;
-    uint64_t meshletVerticesAddress;
-    uint64_t meshletTrianglesAddress;
-    uint64_t meshletBoundsAddress;
-    uint64_t cullingParamsAddress;
-    uint64_t cullingOutputAddress;
-    float time;
-    uint32_t totalMeshlets;
-    uint32_t instanceID;
-    uint32_t materialID;
-    uint32_t cullingFlags;
-    uint32_t _pad;
+// Compact 24-byte push constants (all geometry/material/culling BDA lives in GpuFrameUniforms)
+struct alignas(8) MeshletPushConstants {
+    uint64_t frameUniformsAddr = 0;
+    uint32_t meshletOffset = 0;
+    uint32_t meshletCount = 0;
+    uint32_t cullingFlags = 0;
+    uint32_t _pad = 0;
 };
-static_assert(sizeof(MeshletPushConstants) == 208, "MeshletPushConstants must be 208 bytes");
+static_assert(sizeof(MeshletPushConstants) == 24, "MeshletPushConstants must be 24 bytes");
 
 struct VisibilityPassParams {
     VisibilityBuffer& visibilityBuffer;
     VkImage depthImage = VK_NULL_HANDLE;
     VkImageView depthImageView = VK_NULL_HANDLE;
     VkExtent2D screenExtent{ 0, 0 };
+    VkDescriptorSet bindlessDescriptorSet = VK_NULL_HANDLE;
     MeshletPushConstants pushConstants{};
+    uint32_t opaqueMeshletCount = 0;
+    uint32_t maskMeshletCount = 0;
     TracyVkCtx gpuProfileCtx = nullptr;
 
-    // GPU-Driven Indirect Drawing parameters
+    // GPU-Driven Indirect Drawing parameters (Slot 0 = Opaque, Slot 1 = Mask)
     VkBuffer indirectBuffer = VK_NULL_HANDLE;
-    VkDeviceSize indirectOffset = 0;
+    VkDeviceSize opaqueIndirectOffset = 0;
+    VkDeviceSize maskIndirectOffset = 0;
     VkBuffer countBuffer = VK_NULL_HANDLE;
-    VkDeviceSize countOffset = 0;
-    uint32_t maxDrawCount = 1;
+    VkDeviceSize opaqueCountOffset = 0;
+    VkDeviceSize maskCountOffset = 0;
     uint32_t stride = sizeof(VkDrawMeshTasksIndirectCommandEXT);
 };
 
@@ -63,6 +57,9 @@ struct VisibilityPassCreateInfo {
     std::filesystem::path taskShaderPath = "shaders/meshlet.task.spv";
     std::filesystem::path meshShaderPath = "shaders/meshlet.mesh.spv";
     std::filesystem::path fragmentShaderPath = "shaders/meshlet.frag.spv";
+    std::filesystem::path maskMeshShaderPath = "shaders/meshlet_mask.mesh.spv";
+    std::filesystem::path maskFragmentShaderPath = "shaders/meshlet_mask.frag.spv";
+    VkDescriptorSetLayout bindlessSetLayout = VK_NULL_HANDLE;
     VkFormat colorFormat = VisibilityBuffer::Format;
     VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
     std::string_view debugName = "VisibilityPass";
@@ -83,21 +80,18 @@ public:
     VisibilityPass(VisibilityPass&& other) noexcept;
     VisibilityPass& operator=(VisibilityPass&& other) noexcept;
 
-    // Factory Method
     [[nodiscard]] static std::expected<std::unique_ptr<VisibilityPass>, VisibilityPassError>
     Create(const rhi::Context& context, const VisibilityPassCreateInfo& info = {}) noexcept;
 
     void Destroy() noexcept;
 
-    // Non-virtual execution
     void Execute(VkCommandBuffer cmd, const VisibilityPassParams& params) noexcept;
 
-    // Getters
     [[nodiscard]] VkPipeline GetPipeline() const noexcept {
-        return m_pipeline ? m_pipeline->GetHandle() : VK_NULL_HANDLE;
+        return m_opaquePipeline ? m_opaquePipeline->GetHandle() : VK_NULL_HANDLE;
     }
     [[nodiscard]] VkPipelineLayout GetPipelineLayout() const noexcept {
-        return m_pipeline ? m_pipeline->GetLayout() : VK_NULL_HANDLE;
+        return m_opaquePipeline ? m_opaquePipeline->GetLayout() : VK_NULL_HANDLE;
     }
     [[nodiscard]] std::string_view GetDebugName() const noexcept { return m_debugName; }
 
@@ -108,7 +102,8 @@ private:
     ) noexcept;
 
     const rhi::Context* m_context = nullptr;
-    std::unique_ptr<rhi::Pipeline> m_pipeline;
+    std::unique_ptr<rhi::Pipeline> m_opaquePipeline;
+    std::unique_ptr<rhi::Pipeline> m_maskPipeline;
     std::string m_debugName;
 };
 

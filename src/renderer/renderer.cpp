@@ -237,6 +237,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .forceValidationInRelease = info.forceValidationInRelease,
         .requireValidationLayers = info.requireValidationLayers,
         .enableSyncValidation = info.enableSyncValidation,
+        .enableGpuAssistedValidation = info.enableGpuAssistedValidation,
         .validationErrorCounter = info.validationErrorCounter
     };
 
@@ -311,11 +312,14 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_frameUniformsBuffer = std::move(frameUboRes.value());
 
-    // Initialize Visibility Pass (Mesh Shader Pipeline)
+    // Initialize Visibility Pass (Opaque + Alpha-Mask Mesh Shader Pipelines sharing Set 0 BindlessHeap)
     auto visPassResult = VisibilityPass::Create(*m_context, {
         .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
         .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.mesh.spv",
         .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.frag.spv",
+        .maskMeshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet_mask.mesh.spv",
+        .maskFragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet_mask.frag.spv",
+        .bindlessSetLayout = m_bindlessHeap->GetLayout(),
         .colorFormat = VisibilityBuffer::Format,
         .depthFormat = m_swapchain->GetDepthFormat(),
         .debugName = "VisibilityPass"
@@ -393,7 +397,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
 
     auto cullerRes = MeshletCuller::Create(*m_context, {
-        .maxDrawCount = 1,
+        .maxDrawCount = 2,
         .debugName = "MainMeshletCuller"
     });
     if (!cullerRes.has_value()) {
@@ -542,12 +546,12 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_pendingAcquireImages.clear();
     }
 
-    // 3. Prepare Culling, FrameUniforms BDA, & Push Constants
+    // 3. Upload FrameUniforms BDA Ring Slot & Prepare 2-Slot Culling (Opaque + Mask)
     glm::mat4 model = glm::mat4(1.0f);
     glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
-    MeshletPushConstants pushConstants = m_culler->Prepare(cmd, currentFrameIndex, m_camera, *m_model, mvp, model, m_totalTime);
 
     const size_t frameSlotOffset = static_cast<size_t>(currentFrameIndex) * k_FrameUniformsSlotStride;
+    const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
     const GpuFrameUniforms frameUniforms{
         .viewProj = mvp,
         .invViewProj = glm::inverse(mvp),
@@ -562,8 +566,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .meshletTrianglesAddr = m_model->GetMeshletTrianglesAddress(),
         .meshletBoundsAddr = m_model->GetMeshletBoundsAddress(),
         .materialsAddr = m_model->GetMaterialBufferAddress(),
-        .cullingParamsAddr = pushConstants.cullingParamsAddress,
-        .cullingOutputAddr = pushConstants.cullingOutputAddress,
+        .cullingParamsAddr = m_culler->GetCullingParamsAddress(currentFrameIndex),
+        .cullingOutputAddr = m_culler->GetCullingOutputAddress(currentFrameIndex),
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .prefilteredEnvCubemapIdx = 0,
         .debugMode = m_debugMode,
@@ -574,14 +578,16 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .time = m_totalTime
     };
     m_frameUniformsBuffer->Upload(&frameUniforms, sizeof(GpuFrameUniforms), frameSlotOffset);
-    const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
 
-    // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> COMPUTE_SHADER_READ, make per-frame BDA struct visible to ResolvePass
+    // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> TASK/MESH/FRAGMENT/COMPUTE shader storage reads
     VkMemoryBarrier2 frameUboBarrier{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
         .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+                        VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT
     };
     VkDependencyInfo frameUboDep{
@@ -591,7 +597,9 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     };
     vkCmdPipelineBarrier2(cmd, &frameUboDep);
 
-    // 4. Record 4-Pass Pipeline (Visibility -> Resolve -> Blit -> UI)
+    MeshletPushConstants pushConstants = m_culler->Prepare(cmd, currentFrameIndex, m_camera, *m_model, frameUniformsAddr);
+
+    // 4. Record 4-Pass Pipeline (Visibility -> Resolve -> ToneMap -> UI)
     RecordRenderPasses(cmd, currentFrameIndex, imageIndex, pushConstants, frameUniformsAddr);
 
     // 5. Submit Frame to Graphics Queue
@@ -705,11 +713,21 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
         .freezeCullingView = cullerSettings.freezeView
     };
 
+    ui::RenderDiagnosticsInfo renderInfo{
+        .debugMode = m_debugMode,
+        .toneMapMode = m_toneMapMode,
+        .exposureEV = m_exposureEV
+    };
+
     m_imguiLayer->BeginFrame();
     const auto& gpuInfo = m_context->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo, &m_debugMode);
+    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo, &renderInfo);
     m_imguiLayer->EndFrame();
+
+    m_debugMode = renderInfo.debugMode;
+    m_toneMapMode = renderInfo.toneMapMode;
+    m_exposureEV = renderInfo.exposureEV;
 
     cullerSettings.enableFrustum = cullingInfo.enableFrustum;
     cullerSettings.enableCone = cullingInfo.enableCone;
@@ -740,19 +758,23 @@ void Renderer::RecordRenderPasses(
     VkImageView colorView = swapchainImages[imageIndex].view;
     VkExtent2D extent = m_swapchain->GetExtent();
 
-    // 1. Visibility Pass
+    // 1. Visibility Pass (Opaque + Alpha-Mask)
     m_visibilityPass->Execute(cmd, VisibilityPassParams{
         .visibilityBuffer = *m_visibilityBuffer,
         .depthImage = m_swapchain->GetDepthImage(),
         .depthImageView = m_swapchain->GetDepthImageView(),
         .screenExtent = extent,
+        .bindlessDescriptorSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
         .pushConstants = pushConstants,
+        .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
+        .maskMeshletCount = m_model->GetMaskMeshletCount(),
         .gpuProfileCtx = m_tracyGpuCtx,
         .indirectBuffer = m_culler->GetIndirectCommandBuffer(),
-        .indirectOffset = m_culler->GetIndirectOffset(frameIndex),
+        .opaqueIndirectOffset = m_culler->GetIndirectOffset(frameIndex, 0u),
+        .maskIndirectOffset = m_culler->GetIndirectOffset(frameIndex, 1u),
         .countBuffer = m_culler->GetCountBuffer(),
-        .countOffset = MeshletCuller::GetCountOffset(frameIndex),
-        .maxDrawCount = m_culler->GetMaxDrawCount()
+        .opaqueCountOffset = m_culler->GetCountOffset(frameIndex, 0u),
+        .maskCountOffset = m_culler->GetCountOffset(frameIndex, 1u)
     });
     m_culler->RecordTelemetryCopy(cmd, frameIndex);
 

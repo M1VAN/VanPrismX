@@ -149,6 +149,7 @@ std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInf
         .forceValidationInRelease = info.forceValidationInRelease,
         .requireValidationLayers = info.requireValidationLayers,
         .enableSyncValidation = info.enableSyncValidation,
+        .enableGpuAssistedValidation = info.enableGpuAssistedValidation,
         .externalErrorCounter = info.validationErrorCounter
     };
 
@@ -297,6 +298,7 @@ namespace {
            features12.scalarBlockLayout == VK_TRUE &&
            features12.timelineSemaphore == VK_TRUE &&
            features12.bufferDeviceAddress == VK_TRUE &&
+           features13.shaderDemoteToHelperInvocation == VK_TRUE &&
            features13.inlineUniformBlock == VK_TRUE &&
            features13.synchronization2 == VK_TRUE &&
            features13.dynamicRendering == VK_TRUE &&
@@ -463,6 +465,7 @@ bool Context::CreateLogicalDevice() noexcept {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .pNext = &meshShaderFeature,
         .inlineUniformBlock = VK_TRUE,
+        .shaderDemoteToHelperInvocation = VK_TRUE, // Enables OpDemoteToHelperInvocation for alpha-mask discard
         .synchronization2 = VK_TRUE,
         .dynamicRendering = VK_TRUE
     };

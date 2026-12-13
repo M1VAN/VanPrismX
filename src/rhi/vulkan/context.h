@@ -41,6 +41,7 @@ struct ContextCreateInfo {
     bool forceValidationInRelease = false;
     bool requireValidationLayers = false;
     bool enableSyncValidation = false;
+    bool enableGpuAssistedValidation = false;
     std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
 
