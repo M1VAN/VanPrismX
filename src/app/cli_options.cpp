@@ -16,6 +16,8 @@ std::optional<CliOptions> ParseCliArgs(int argc, char** argv) noexcept {
             opts.syncVal = true;
         } else if (arg == "--gpu-av") {
             opts.gpuAv = true;
+        } else if (arg == "--shader-printf") {
+            opts.shaderPrintf = true;
         } else if (arg == "--smoke-frames") {
             if (i + 1 >= argc) {
                 VPX_LOG_ERROR(App, "--smoke-frames requires a positive integer argument");

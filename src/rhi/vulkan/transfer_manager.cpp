@@ -145,7 +145,7 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
         return std::unexpected(TransferError::StagingAllocationFailed);
     }
     m_stagingBuffer = std::move(stagingRes.value());
-    m_ring = core::RingAllocator(info.stagingRingBytes);
+    m_ring = core::RingAllocator(info.stagingRingBytes, m_stagingBuffer->GetMappedData());
 
     VkDevice device = m_context->GetDevice();
 
@@ -234,6 +234,8 @@ void TransferManager::Destroy() noexcept {
         m_transferTimeline = VK_NULL_HANDLE;
     }
 
+    // Unpoison staging ring before VMA destroys/unmaps the host-visible buffer
+    m_ring.UnpoisonAll();
     m_stagingBuffer.reset();
     m_ring = core::RingAllocator(0);
     m_timelineCounter = 0;

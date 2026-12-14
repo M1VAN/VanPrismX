@@ -63,6 +63,7 @@ struct RendererCreateInfo {
     bool requireValidationLayers = false;
     bool enableSyncValidation = false;
     bool enableGpuAssistedValidation = false;
+    bool enableShaderPrintf = false;
     std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
 

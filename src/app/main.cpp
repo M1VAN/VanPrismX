@@ -12,6 +12,8 @@
 #include <thread>
 
 #ifdef VPX_ASAN_ACTIVE
+// WHY: NVIDIA's Linux Vulkan driver maps VA ranges that collide with ASan's
+// protected shadow gap; protect_shadow_gap=0 prevents spurious startup crashes.
 extern "C"
 #ifdef _MSC_VER
 __declspec(dllexport)
@@ -80,10 +82,11 @@ int main(int argc, char** argv) {
         .appName = "VanPrismX Engine",
         .vsync = true,
         .enableValidationLayers = true,
-        .forceValidationInRelease = cliOpts->requireValidation || cliOpts->gpuAv,
+        .forceValidationInRelease = cliOpts->requireValidation || cliOpts->syncVal || cliOpts->gpuAv || cliOpts->shaderPrintf,
         .requireValidationLayers = cliOpts->requireValidation,
         .enableSyncValidation = cliOpts->syncVal,
         .enableGpuAssistedValidation = cliOpts->gpuAv,
+        .enableShaderPrintf = cliOpts->shaderPrintf,
         .validationErrorCounter = &validationErrors
     };
 

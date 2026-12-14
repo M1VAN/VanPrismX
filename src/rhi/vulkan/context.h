@@ -42,6 +42,7 @@ struct ContextCreateInfo {
     bool requireValidationLayers = false;
     bool enableSyncValidation = false;
     bool enableGpuAssistedValidation = false;
+    bool enableShaderPrintf = false;
     std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
 
@@ -125,6 +126,7 @@ private:
     QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device) noexcept;
     bool CreateLogicalDevice() noexcept;
     bool InitAllocator() noexcept;
+    void AuditVmaZeroLeaksBeforeDestroy() const noexcept;
 
     VkInstance m_instance = VK_NULL_HANDLE;
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
@@ -141,6 +143,7 @@ private:
     VkQueue m_transferQueue = VK_NULL_HANDLE;
 
     ValidationLayer m_validation;
+    std::atomic<uint32_t>* m_externalValidationErrorCounter = nullptr;
     mutable std::mutex m_sharedQueueMutex;
 };
 

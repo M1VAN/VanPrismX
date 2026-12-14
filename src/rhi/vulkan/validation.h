@@ -25,6 +25,7 @@ struct ValidationConfig {
     bool requireValidationLayers = false;
     bool enableSyncValidation = false;
     bool enableGpuAssistedValidation = false;
+    bool enableShaderPrintf = false;
     std::atomic<uint32_t>* externalErrorCounter = nullptr;
 };
 
@@ -92,6 +93,7 @@ private:
     std::unique_ptr<DebugCallbackState> m_state;
     bool m_enabled = false;
     bool m_syncValidationEnabled = false;
+    bool m_shaderPrintfEnabled = false;
 };
 
 } // End of namespace vpx::rhi

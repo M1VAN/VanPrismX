@@ -1,5 +1,8 @@
 #pragma once
 
+#include "core/memory/sanitizer_annotations.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -20,20 +23,85 @@ struct RingAllocation {
 
 class RingAllocator final {
 public:
-    explicit RingAllocator(size_t capacity) noexcept
-        : m_capacity(capacity) {}
+    explicit RingAllocator(size_t capacity, void* backingMemory = nullptr) noexcept
+        : m_capacity(capacity)
+        , m_backingPtr(static_cast<uint8_t*>(backingMemory)) {
+        if (m_backingPtr != nullptr && m_capacity > 0) {
+            VPX_ASAN_POISON(m_backingPtr, m_capacity);
+        }
+    }
+
+    ~RingAllocator() = default;
+
+    RingAllocator(const RingAllocator&) = delete;
+    RingAllocator& operator=(const RingAllocator&) = delete;
+
+    RingAllocator(RingAllocator&& other) noexcept
+        : m_capacity(other.m_capacity)
+        , m_head(other.m_head)
+        , m_tail(other.m_tail)
+        , m_used(other.m_used)
+        , m_pendingBytes(other.m_pendingBytes)
+        , m_batchStartOffset(other.m_batchStartOffset)
+        , m_backingPtr(other.m_backingPtr)
+        , m_retired(std::move(other.m_retired)) {
+        other.m_capacity = 0;
+        other.m_head = 0;
+        other.m_tail = 0;
+        other.m_used = 0;
+        other.m_pendingBytes = 0;
+        other.m_batchStartOffset = 0;
+        other.m_backingPtr = nullptr;
+    }
+
+    RingAllocator& operator=(RingAllocator&& other) noexcept {
+        if (this != &other) {
+            m_capacity = other.m_capacity;
+            m_head = other.m_head;
+            m_tail = other.m_tail;
+            m_used = other.m_used;
+            m_pendingBytes = other.m_pendingBytes;
+            m_batchStartOffset = other.m_batchStartOffset;
+            m_backingPtr = other.m_backingPtr;
+            m_retired = std::move(other.m_retired);
+
+            other.m_capacity = 0;
+            other.m_head = 0;
+            other.m_tail = 0;
+            other.m_used = 0;
+            other.m_pendingBytes = 0;
+            other.m_batchStartOffset = 0;
+            other.m_backingPtr = nullptr;
+        }
+        return *this;
+    }
+
+    void UnpoisonAll() noexcept {
+        if (m_backingPtr != nullptr && m_capacity > 0) {
+            VPX_ASAN_UNPOISON(m_backingPtr, m_capacity);
+        }
+    }
 
     [[nodiscard]] std::expected<RingAllocation, RingAllocatorError>
     Allocate(size_t size, size_t alignment = 16) noexcept {
         if (size == 0) {
             return std::unexpected(RingAllocatorError::InvalidSize);
         }
-        if (size > m_capacity) {
+
+#ifdef VPX_ASAN_ACTIVE
+        // Align to 8-byte ASan shadow granule and append an 8-byte poisoned redzone
+        const size_t align = std::max<size_t>(alignment, 8u);
+        const size_t paddedSize = ((size + 7u) & ~size_t{7u}) + 8u;
+#else
+        const size_t align = (alignment == 0) ? 1u : alignment;
+        const size_t paddedSize = size;
+#endif
+
+        if (paddedSize > m_capacity) {
             return std::unexpected(RingAllocatorError::ExceedsCapacity);
         }
-        const size_t align = (alignment == 0) ? 1u : alignment;
         const size_t freeBytes = m_capacity - m_used;
-        if (size > freeBytes) {
+        if (paddedSize > freeBytes) {
             return std::unexpected(RingAllocatorError::RingFull);
         }
 
@@ -43,45 +111,66 @@ public:
 
         if (m_head >= m_tail) {
             const size_t alignedHead = alignUp(m_head);
-            if (alignedHead + size <= m_capacity) {
-                const size_t consumed = (alignedHead - m_head) + size;
-                m_head = alignedHead + size;
+            if (alignedHead + paddedSize <= m_capacity) {
+                const size_t consumed = (alignedHead - m_head) + paddedSize;
+                m_head = alignedHead + paddedSize;
                 if (m_head == m_capacity) {
                     m_head = 0;
                 }
                 m_used += consumed;
                 m_pendingBytes += consumed;
+                if (m_backingPtr != nullptr) {
+                    VPX_ASAN_UNPOISON(m_backingPtr + alignedHead, size);
+                }
                 return RingAllocation{ .offset = alignedHead, .size = size };
             }
             // Wrap around to offset 0; account for tail waste [m_head, m_capacity)
             const size_t wrapWaste = m_capacity - m_head;
-            if (wrapWaste + size > freeBytes || size > m_tail) {
+            if (wrapWaste + paddedSize > freeBytes || paddedSize > m_tail) {
                 return std::unexpected(RingAllocatorError::RingFull);
             }
-            const size_t consumed = wrapWaste + size;
-            m_head = size;
+            const size_t consumed = wrapWaste + paddedSize;
+            m_head = paddedSize;
             m_used += consumed;
             m_pendingBytes += consumed;
+            if (m_backingPtr != nullptr) {
+                VPX_ASAN_UNPOISON(m_backingPtr, size);
+            }
             return RingAllocation{ .offset = 0, .size = size };
         }
 
         // m_head < m_tail: contiguous free region is [m_head, m_tail)
         const size_t alignedHead = alignUp(m_head);
-        if (alignedHead + size > m_tail) {
+        if (alignedHead + paddedSize > m_tail) {
             return std::unexpected(RingAllocatorError::RingFull);
         }
-        const size_t consumed = (alignedHead - m_head) + size;
-        m_head = alignedHead + size;
+        const size_t consumed = (alignedHead - m_head) + paddedSize;
+        m_head = alignedHead + paddedSize;
         m_used += consumed;
         m_pendingBytes += consumed;
+        if (m_backingPtr != nullptr) {
+            VPX_ASAN_UNPOISON(m_backingPtr + alignedHead, size);
+        }
         return RingAllocation{ .offset = alignedHead, .size = size };
     }
 
     // Associates all allocations since the previous Retire() with a GPU timeline value.
     void Retire(uint64_t timelineValue) noexcept {
+        // Early-return before checking m_head > m_batchStartOffset to avoid false wrap-around poison
         if (m_pendingBytes == 0) {
             return;
         }
+        if (m_backingPtr != nullptr) {
+            if (m_head > m_batchStartOffset) {
+                VPX_ASAN_POISON(m_backingPtr + m_batchStartOffset, m_head - m_batchStartOffset);
+            } else {
+                VPX_ASAN_POISON(m_backingPtr + m_batchStartOffset, m_capacity - m_batchStartOffset);
+                if (m_head > 0) {
+                    VPX_ASAN_POISON(m_backingPtr, m_head);
+                }
+            }
+        }
+        m_batchStartOffset = m_head;
         m_retired.push_back(RetiredBatch{
             .endOffset = m_head,
             .bytes = m_pendingBytes,
@@ -101,6 +190,7 @@ public:
         if (m_used == 0) {
             m_head = 0;
             m_tail = 0;
+            m_batchStartOffset = 0;
         }
     }
 
@@ -110,7 +200,13 @@ public:
 
     [[nodiscard]] size_t GetCapacity() const noexcept { return m_capacity; }
     [[nodiscard]] size_t GetUsedBytes() const noexcept { return m_used; }
-    [[nodiscard]] size_t GetMaxChunkSize() const noexcept { return m_capacity / 2; }
+    [[nodiscard]] size_t GetMaxChunkSize() const noexcept {
+#ifdef VPX_ASAN_ACTIVE
+        return (m_capacity / 2u > 16u) ? ((m_capacity / 2u) - 16u) : 0u;
+#else
+        return m_capacity / 2u;
+#endif
+    }
 
 private:
     struct RetiredBatch {
@@ -124,6 +220,8 @@ private:
     size_t m_tail = 0;
     size_t m_used = 0;
     size_t m_pendingBytes = 0;
+    size_t m_batchStartOffset = 0;
+    uint8_t* m_backingPtr = nullptr;
     std::deque<RetiredBatch> m_retired;
 };
 

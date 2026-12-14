@@ -238,6 +238,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         .requireValidationLayers = info.requireValidationLayers,
         .enableSyncValidation = info.enableSyncValidation,
         .enableGpuAssistedValidation = info.enableGpuAssistedValidation,
+        .enableShaderPrintf = info.enableShaderPrintf,
         .validationErrorCounter = info.validationErrorCounter
     };
 

@@ -10,6 +10,7 @@ namespace {
 
 constexpr const char* k_ValidationLayerName = "VK_LAYER_KHRONOS_validation";
 constexpr VkBool32 k_VkTrue = VK_TRUE;
+constexpr VkBool32 k_VkFalse = VK_FALSE;
 
 [[nodiscard]] bool HasValidationLayer() noexcept {
     uint32_t layerCount = 0;
@@ -51,7 +52,8 @@ ValidationLayer::ValidationLayer(ValidationLayer&& other) noexcept
     : m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
     , m_state(std::move(other.m_state))
     , m_enabled(std::exchange(other.m_enabled, false))
-    , m_syncValidationEnabled(std::exchange(other.m_syncValidationEnabled, false)) {}
+    , m_syncValidationEnabled(std::exchange(other.m_syncValidationEnabled, false))
+    , m_shaderPrintfEnabled(std::exchange(other.m_shaderPrintfEnabled, false)) {}
 
 ValidationLayer& ValidationLayer::operator=(ValidationLayer&& other) noexcept {
     if (this != &other) {
@@ -59,6 +61,7 @@ ValidationLayer& ValidationLayer::operator=(ValidationLayer&& other) noexcept {
         m_state = std::move(other.m_state);
         m_enabled = std::exchange(other.m_enabled, false);
         m_syncValidationEnabled = std::exchange(other.m_syncValidationEnabled, false);
+        m_shaderPrintfEnabled = std::exchange(other.m_shaderPrintfEnabled, false);
     }
     return *this;
 }
@@ -72,6 +75,7 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
     m_state = std::make_unique<DebugCallbackState>();
     m_state->externalErrors = config.externalErrorCounter;
     m_syncValidationEnabled = false;
+    m_shaderPrintfEnabled = false;
     outChain.pNext = nullptr;
 
 #ifndef NDEBUG
@@ -100,21 +104,36 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
     outChain.debugMessengerInfo = BuildMessengerCreateInfo();
     outChain.pNext = &outChain.debugMessengerInfo;
 
-    const bool wantLayerSettings = config.enableSyncValidation || config.enableGpuAssistedValidation;
-    if (wantLayerSettings && HasInstanceExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+    // Attach VK_EXT_layer_settings whenever validation is enabled so thread_safety and --shader-printf
+    // work even when --sync-val and --gpu-av are off.
+    if (HasInstanceExtension(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
         outChain.layerSettings.clear();
+        outChain.layerSettings.push_back({ k_ValidationLayerName, "thread_safety", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+
         if (config.enableSyncValidation) {
             outChain.layerSettings.push_back({ k_ValidationLayerName, "validate_sync",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "syncval_full_validation",           VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "syncval_shader_accesses_heuristic", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
-            outChain.layerSettings.push_back({ k_ValidationLayerName, "thread_safety",                     VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "syncval_message_extra_properties",  VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             m_syncValidationEnabled = true;
             VPX_LOG_INFO(RHI, "Vulkan Synchronization Validation (SyncVal) enabled via VK_EXT_layer_settings");
         }
         if (config.enableGpuAssistedValidation) {
-            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_enable",            VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
-            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_descriptor_checks", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            // Avoid core+GPU-AV double-check slowdown unless SyncVal is also active
+            if (!config.enableSyncValidation) {
+                outChain.layerSettings.push_back({ k_ValidationLayerName, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkFalse });
+            }
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_enable",                         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_descriptor_checks",              VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_buffers_validation",             VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_indirect_draws_buffers",         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_post_process_descriptor_indexing", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             VPX_LOG_INFO(RHI, "Vulkan GPU-Assisted Validation (GPU-AV) enabled via VK_EXT_layer_settings");
+        }
+        if (config.enableShaderPrintf) {
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "printf_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            m_shaderPrintfEnabled = true;
+            VPX_LOG_INFO(RHI, "Vulkan Shader DebugPrintf enabled via VK_EXT_layer_settings");
         }
         outChain.layerSettingsInfo = VkLayerSettingsCreateInfoEXT{
             .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
@@ -150,10 +169,16 @@ void ValidationLayer::DestroyMessenger(VkInstance instance) noexcept {
 }
 
 VkDebugUtilsMessengerCreateInfoEXT ValidationLayer::BuildMessengerCreateInfo() const noexcept {
+    VkDebugUtilsMessageSeverityFlagsEXT severityFlags =
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    if (m_shaderPrintfEnabled) {
+        severityFlags |= VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
+    }
+
     return VkDebugUtilsMessengerCreateInfoEXT{
         .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
-        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageSeverity = severityFlags,
         .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
                        VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
@@ -181,6 +206,8 @@ VKAPI_ATTR VkBool32 VKAPI_CALL ValidationLayer::DebugCallback(
         }
     } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
         VPX_LOG_WARN(RHI, "[Vulkan Validation] {}", callbackData->pMessage);
+    } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
+        VPX_LOG_INFO(RHI, "[Vulkan Validation Info] {}", callbackData->pMessage);
     }
 
     return VK_FALSE;
