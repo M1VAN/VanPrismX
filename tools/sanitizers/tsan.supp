@@ -1,0 +1,8 @@
+# Uninstrumented internal worker pools & futexes inside Mesa Lavapipe, LLVM, NVIDIA & X11
+called_from_lib:libvulkan_lvp.so
+called_from_lib:libLLVM
+called_from_lib:libnvidia-glcore.so
+called_from_lib:libvulkan_intel.so
+called_from_lib:libvulkan_radeon.so
+called_from_lib:libX11.so
+called_from_lib:libVkLayer_khronos_validation.so

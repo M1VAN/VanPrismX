@@ -1,0 +1,4 @@
+# Compile-time UBSan ignorelist for third-party headers/sources compiled inside VanPrismX targets
+[undefined]
+src:*third_party/stb/*
+src:*imgui-src/*
