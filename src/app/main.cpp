@@ -11,6 +11,16 @@
 #include <cstdlib>
 #include <thread>
 
+#ifdef VPX_ASAN_ACTIVE
+extern "C"
+#ifdef _MSC_VER
+__declspec(dllexport)
+#endif
+const char* __asan_default_options() {
+    return "protect_shadow_gap=0:detect_stack_use_after_return=1:strict_string_checks=1:halt_on_error=1";
+}
+#endif
+
 int main(int argc, char** argv) {
     // Establish Canonical Project Root & Working Directory
     const auto projectRoot = ::vpx::core::platform::FindProjectRoot();

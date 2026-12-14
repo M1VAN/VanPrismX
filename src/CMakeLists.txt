@@ -15,6 +15,7 @@ target_include_directories(vpx_core PUBLIC
 target_link_libraries(vpx_core
     PUBLIC
         vpx_compiler_options
+        vpx_sanitizers
         glfw
         Vulkan::Headers
         glm::glm-header-only
@@ -137,3 +138,4 @@ target_link_libraries(VanPrismX PRIVATE vpx_renderer vpx_ui vpx_rhi vpx_core)
 set_target_properties(VanPrismX PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
 )
+vpx_deploy_msvc_asan_runtime(VanPrismX)

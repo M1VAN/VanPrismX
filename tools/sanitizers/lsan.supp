@@ -1,0 +1,17 @@
+# Intentional one-time global/TLS allocations inside Vulkan Loader, ICDs, LLVM & X11/WSI
+leak:libvulkan.so
+leak:libvulkan_lvp.so
+leak:libLLVM
+leak:libGLX_nvidia.so
+leak:libnvidia-glcore.so
+leak:libnvidia-tls.so
+leak:libvulkan_intel.so
+leak:libvulkan_radeon.so
+leak:libdrm
+leak:libX11.so
+leak:libxcb
+leak:libwayland-client.so
+leak:libdecor
+leak:libpangocairo
+leak:libfontconfig.so
+leak:libdbus-1.so

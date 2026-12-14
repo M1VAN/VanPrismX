@@ -13,8 +13,11 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
 
 option(VPX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
+# Configure sanitizer options BEFORE Dependencies.cmake (forces Tracy=OFF and IPO=OFF)
+include(cmake/Sanitizers.cmake)
 # Fetch dependencies BEFORE project compiler options so 3rd-party targets stay isolated
 include(cmake/Dependencies.cmake)
+vpx_apply_sanitizers_to_deps()
 include(cmake/CompilerOptions.cmake)
 include(cmake/SlangShaders.cmake)
 
