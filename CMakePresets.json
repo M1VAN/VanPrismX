@@ -67,5 +67,19 @@
         "VPX_SANITIZER": "ASAN"
       }
     }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-clang-asan-ubsan",
+      "configurePreset": "linux-clang-asan-ubsan"
+    },
+    {
+      "name": "linux-clang-tsan",
+      "configurePreset": "linux-clang-tsan"
+    },
+    {
+      "name": "windows-msvc-asan",
+      "configurePreset": "windows-msvc-asan"
+    }
   ]
 }

@@ -24,6 +24,15 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/tonemap.slang"
 )
 
+if(NOT VPX_SANITIZER STREQUAL "OFF")
+    set(VPX_SLANG_DEBUG_FLAGS -g2 -DVPX_SHADER_DEBUG=1)
+else()
+    set(VPX_SLANG_DEBUG_FLAGS
+        "-g$<IF:$<CONFIG:Debug>,2,0>"
+        "-DVPX_SHADER_DEBUG=$<IF:$<CONFIG:Debug>,1,0>"
+    )
+endif()
+
 function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
     set(SLANG_DEPFILE "${SHADER_BIN_DIR}/${OUTPUT_FILE}.d")
     set(DEPFILE_ARG "")
@@ -41,6 +50,7 @@ function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
                 -fvk-use-scalar-layout
                 -warnings-as-errors all
                 -Wno-41012
+                ${VPX_SLANG_DEBUG_FLAGS}
                 -depfile "${SLANG_DEPFILE}"
                 -entry main
                 -o "${SHADER_BIN_DIR}/${OUTPUT_FILE}"

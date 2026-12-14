@@ -10,6 +10,7 @@ struct CliOptions {
     bool requireValidation = false;
     bool syncVal = false;
     bool gpuAv = false;
+    bool shaderPrintf = false;
 };
 
 [[nodiscard]] std::optional<CliOptions> ParseCliArgs(int argc, char** argv) noexcept;

@@ -1,3 +1,20 @@
+#include "core/logging.h"
+#include <cstdlib>
+
+// Override VMA_ASSERT so VMA_DEBUG_DETECT_CORRUPTION stays active even in RelWithDebInfo (-DNDEBUG)
+#if !defined(NDEBUG) || defined(VPX_VMA_SANITIZER)
+    #define VMA_DEBUG_INITIALIZE_ALLOCATIONS 1
+    #define VMA_DEBUG_MARGIN 16
+    #define VMA_DEBUG_DETECT_CORRUPTION 1
+    #define VMA_ASSERT(expr)                                                     \
+        do {                                                                     \
+            if (!(expr)) {                                                       \
+                VPX_LOG_FATAL(RHI, "VMA_ASSERT failed: {}", #expr);              \
+                ::vpx::core::FlushLogging();                                     \
+                std::abort();                                                    \
+            }                                                                    \
+        } while (0)
+#endif
 #define VMA_IMPLEMENTATION
 #include "rhi/vulkan/context.h"
 #include "rhi/vulkan/vk_check.h"
@@ -38,7 +55,8 @@ Context::Context(Context&& other) noexcept
     , m_presentQueue(other.m_presentQueue)
     , m_computeQueue(other.m_computeQueue)
     , m_transferQueue(other.m_transferQueue)
-    , m_validation(std::move(other.m_validation)) {
+    , m_validation(std::move(other.m_validation))
+    , m_externalValidationErrorCounter(other.m_externalValidationErrorCounter) {
 
     other.m_instance = VK_NULL_HANDLE;
     other.m_surface = VK_NULL_HANDLE;
@@ -50,6 +68,7 @@ Context::Context(Context&& other) noexcept
     other.m_computeQueue = VK_NULL_HANDLE;
     other.m_transferQueue = VK_NULL_HANDLE;
     other.m_queueFamilies = {};
+    other.m_externalValidationErrorCounter = nullptr;
 }
 
 Context& Context::operator=(Context&& other) noexcept {
@@ -68,6 +87,7 @@ Context& Context::operator=(Context&& other) noexcept {
         m_computeQueue = other.m_computeQueue;
         m_transferQueue = other.m_transferQueue;
         m_validation = std::move(other.m_validation);
+        m_externalValidationErrorCounter = other.m_externalValidationErrorCounter;
 
         other.m_instance = VK_NULL_HANDLE;
         other.m_surface = VK_NULL_HANDLE;
@@ -79,6 +99,7 @@ Context& Context::operator=(Context&& other) noexcept {
         other.m_computeQueue = VK_NULL_HANDLE;
         other.m_transferQueue = VK_NULL_HANDLE;
         other.m_queueFamilies = {};
+        other.m_externalValidationErrorCounter = nullptr;
     }
     return *this;
 }
@@ -99,6 +120,7 @@ Context::Create(const ContextCreateInfo& info) noexcept {
 }
 
 std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo& info) noexcept {
+    m_externalValidationErrorCounter = info.validationErrorCounter;
     if (volkInitialize() != VK_SUCCESS) {
         VPX_LOG_FATAL(RHI, "Failed to initialize volk Vulkan meta-loader!");
         return std::unexpected(ContextError::VolkInitFailed);
@@ -150,6 +172,7 @@ std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInf
         .requireValidationLayers = info.requireValidationLayers,
         .enableSyncValidation = info.enableSyncValidation,
         .enableGpuAssistedValidation = info.enableGpuAssistedValidation,
+        .enableShaderPrintf = info.enableShaderPrintf,
         .externalErrorCounter = info.validationErrorCounter
     };
 
@@ -551,6 +574,7 @@ void Context::Destroy() noexcept {
         vkDeviceWaitIdle(m_device);
 
         if (m_allocator != VK_NULL_HANDLE) {
+            AuditVmaZeroLeaksBeforeDestroy();
             vmaDestroyAllocator(m_allocator);
             m_allocator = VK_NULL_HANDLE;
         }
@@ -569,6 +593,25 @@ void Context::Destroy() noexcept {
     if (m_instance != VK_NULL_HANDLE) {
         vkDestroyInstance(m_instance, nullptr);
         m_instance = VK_NULL_HANDLE;
+    }
+}
+
+void Context::AuditVmaZeroLeaksBeforeDestroy() const noexcept {
+    VmaTotalStatistics totalStats{};
+    vmaCalculateStatistics(m_allocator, &totalStats);
+    if (totalStats.total.statistics.allocationCount > 0u) {
+        char* statsJson = nullptr;
+        vmaBuildStatsString(m_allocator, &statsJson, VK_TRUE);
+        VPX_LOG_ERROR(RHI, "VMA VRAM LEAK DETECTED at shutdown: {} live allocation(s), {} bytes!\n{}",
+                      totalStats.total.statistics.allocationCount,
+                      totalStats.total.statistics.allocationBytes,
+                      statsJson ? statsJson : "<unavailable>");
+        if (statsJson != nullptr) {
+            vmaFreeStatsString(m_allocator, statsJson);
+        }
+        if (m_externalValidationErrorCounter != nullptr) {
+            m_externalValidationErrorCounter->fetch_add(1u, std::memory_order_relaxed);
+        }
     }
 }
 
