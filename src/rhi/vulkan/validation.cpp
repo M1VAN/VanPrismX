@@ -101,7 +101,6 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
     outExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     outLayers.push_back(k_ValidationLayerName);
 
-    outChain.debugMessengerInfo = BuildMessengerCreateInfo();
     outChain.pNext = &outChain.debugMessengerInfo;
 
     // Attach VK_EXT_layer_settings whenever validation is enabled so thread_safety and --shader-printf
@@ -144,6 +143,9 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
         outExtensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
         outChain.pNext = &outChain.layerSettingsInfo;
     }
+
+    // Build after layer settings are resolved so m_shaderPrintfEnabled is reflected in severityFlags
+    outChain.debugMessengerInfo = BuildMessengerCreateInfo();
 
     return {};
 }
