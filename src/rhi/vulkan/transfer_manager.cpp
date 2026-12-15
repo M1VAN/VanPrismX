@@ -145,7 +145,10 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
         return std::unexpected(TransferError::StagingAllocationFailed);
     }
     m_stagingBuffer = std::move(stagingRes.value());
-    m_ring = core::RingAllocator(info.stagingRingBytes, m_stagingBuffer->GetMappedData());
+    // Software CPU Vulkan drivers (e.g. Lavapipe) execute vkCmdCopy* via CPU memcpy on worker threads,
+    // so defer ASan re-poisoning until Reclaim() after the transfer timeline completes.
+    const bool poisonOnRetire = (m_context->GetGpuInfo().deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU);
+    m_ring = core::RingAllocator(info.stagingRingBytes, m_stagingBuffer->GetMappedData(), poisonOnRetire);
 
     VkDevice device = m_context->GetDevice();
 

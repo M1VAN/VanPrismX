@@ -23,9 +23,13 @@ struct RingAllocation {
 
 class RingAllocator final {
 public:
-    explicit RingAllocator(size_t capacity, void* backingMemory = nullptr) noexcept
+    // poisonOnRetire=true poisons slices immediately upon GPU submit (hardware DMA).
+    // Pass false for CPU software Vulkan drivers (e.g. Lavapipe) whose worker threads
+    // execute vkCmdCopy* via CPU memcpy, deferring poisoning until Reclaim().
+    explicit RingAllocator(size_t capacity, void* backingMemory = nullptr, bool poisonOnRetire = true) noexcept
         : m_capacity(capacity)
-        , m_backingPtr(static_cast<uint8_t*>(backingMemory)) {
+        , m_backingPtr(static_cast<uint8_t*>(backingMemory))
+        , m_poisonOnRetire(poisonOnRetire) {
         if (m_backingPtr != nullptr && m_capacity > 0) {
             VPX_ASAN_POISON(m_backingPtr, m_capacity);
         }
@@ -44,6 +48,7 @@ public:
         , m_pendingBytes(other.m_pendingBytes)
         , m_batchStartOffset(other.m_batchStartOffset)
         , m_backingPtr(other.m_backingPtr)
+        , m_poisonOnRetire(other.m_poisonOnRetire)
         , m_retired(std::move(other.m_retired)) {
         other.m_capacity = 0;
         other.m_head = 0;
@@ -63,6 +68,7 @@ public:
             m_pendingBytes = other.m_pendingBytes;
             m_batchStartOffset = other.m_batchStartOffset;
             m_backingPtr = other.m_backingPtr;
+            m_poisonOnRetire = other.m_poisonOnRetire;
             m_retired = std::move(other.m_retired);
 
             other.m_capacity = 0;
@@ -163,18 +169,13 @@ public:
         if (m_pendingBytes == 0) {
             return;
         }
-        if (m_backingPtr != nullptr) {
-            if (m_head > m_batchStartOffset) {
-                VPX_ASAN_POISON(m_backingPtr + m_batchStartOffset, m_head - m_batchStartOffset);
-            } else {
-                VPX_ASAN_POISON(m_backingPtr + m_batchStartOffset, m_capacity - m_batchStartOffset);
-                if (m_head > 0) {
-                    VPX_ASAN_POISON(m_backingPtr, m_head);
-                }
-            }
+        const size_t batchStart = m_batchStartOffset;
+        if (m_poisonOnRetire) {
+            PoisonRange(batchStart, m_head);
         }
         m_batchStartOffset = m_head;
         m_retired.push_back(RetiredBatch{
+            .startOffset = batchStart,
             .endOffset = m_head,
             .bytes = m_pendingBytes,
             .timelineValue = timelineValue
@@ -187,6 +188,9 @@ public:
         while (!m_retired.empty() && m_retired.front().timelineValue <= completedTimelineValue) {
             const RetiredBatch batch = m_retired.front();
             m_retired.pop_front();
+            if (!m_poisonOnRetire) {
+                PoisonRange(batch.startOffset, batch.endOffset);
+            }
             m_tail = batch.endOffset;
             m_used = (m_used >= batch.bytes) ? (m_used - batch.bytes) : 0;
         }
@@ -212,7 +216,22 @@ public:
     }
 
 private:
+    void PoisonRange(size_t startOffset, size_t endOffset) noexcept {
+        if (m_backingPtr == nullptr || m_capacity == 0) {
+            return;
+        }
+        if (endOffset > startOffset) {
+            VPX_ASAN_POISON(m_backingPtr + startOffset, endOffset - startOffset);
+        } else {
+            VPX_ASAN_POISON(m_backingPtr + startOffset, m_capacity - startOffset);
+            if (endOffset > 0) {
+                VPX_ASAN_POISON(m_backingPtr, endOffset);
+            }
+        }
+    }
+
     struct RetiredBatch {
+        size_t startOffset = 0;
         size_t endOffset = 0;
         size_t bytes = 0;
         uint64_t timelineValue = 0;
@@ -225,6 +244,7 @@ private:
     size_t m_pendingBytes = 0;
     size_t m_batchStartOffset = 0;
     uint8_t* m_backingPtr = nullptr;
+    bool m_poisonOnRetire = true;
     std::deque<RetiredBatch> m_retired;
 };
 
