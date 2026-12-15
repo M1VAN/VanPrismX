@@ -1,11 +1,13 @@
 #include "core/logging.h"
 #include <cstdlib>
 
-// Override VMA_ASSERT so VMA_DEBUG_DETECT_CORRUPTION stays active even in RelWithDebInfo (-DNDEBUG)
+// Override VMA_ASSERT so VMA leak/invariant checks stay active even in RelWithDebInfo (-DNDEBUG).
+// WHY no VMA_DEBUG_MARGIN / VMA_DEBUG_DETECT_CORRUPTION: VMA v3.4.0's VmaBlockMetadata_TLSF::Free()
+// skips coalescing any preceding free alignment gap whose size equals VMA_DEBUG_MARGIN
+// (`prev->size != debugMargin`), leaving m_NullBlock->offset != 0 and falsely firing
+// VMA_ASSERT_LEAK(m_pMetadata->IsEmpty()) on shutdown even when allocationCount == 0.
 #if !defined(NDEBUG) || defined(VPX_VMA_SANITIZER)
     #define VMA_DEBUG_INITIALIZE_ALLOCATIONS 1
-    #define VMA_DEBUG_MARGIN 16
-    #define VMA_DEBUG_DETECT_CORRUPTION 1
     #define VMA_ASSERT(expr)                                                     \
         do {                                                                     \
             if (!(expr)) {                                                       \

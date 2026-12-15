@@ -5,9 +5,12 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -138,6 +141,14 @@ jobs:
         run: |
           timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./build/VanPrismX --smoke-frames 3 --require-validation --sync-val
+
+      - name: Run Windowed Smoke Test (xvfb + Lavapipe + GPU-AV)
+        if: matrix.compiler.name == 'clang'
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: |
+          timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./build/VanPrismX --smoke-frames 2 --require-validation --gpu-av
 
       - name: Show sccache stats
         if: always()
@@ -282,5 +293,391 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-windows-msvc
+          path: vanprismx.log
+          if-no-files-found: ignore
+
+  linux-asan-ubsan-smoke:
+    name: Linux (ASan + UBSan)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & Mesa Lavapipe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 \
+            llvm-19 \
+            libclang-rt-19-dev \
+            ninja-build \
+            mold \
+            xvfb \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            pkg-config
+
+      - name: Resolve latest LunarG Vulkan SDK version (Linux)
+        id: vk-ver
+        run: |
+          VK_VERSION=$(curl -fsSL https://vulkan.lunarg.com/sdk/latest/linux.txt | tr -d '[:space:]')
+          echo "version=${VK_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "VULKAN_SDK=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Cache LunarG Vulkan SDK (Linux)
+        id: cache-vulkansdk
+        uses: actions/cache@v4
+        with:
+          path: .vulkansdk
+          key: linux-vulkansdk-${{ steps.vk-ver.outputs.version }}
+
+      - name: Download & Extract LunarG Vulkan SDK (Linux)
+        if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
+        run: |
+          VK_VER="${{ steps.vk-ver.outputs.version }}"
+          mkdir -p .vulkansdk
+          if curl -fsSL -o /tmp/vulkansdk.tar.xz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.xz"; then
+            tar -xf /tmp/vulkansdk.tar.xz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.xz
+          else
+            curl -fsSL -o /tmp/vulkansdk.tar.gz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.gz"
+            tar -xf /tmp/vulkansdk.tar.gz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.gz
+          fi
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .fetchcontent
+          key: linux-fetchcontent-${{ hashFiles('cmake/Dependencies.cmake') }}
+          restore-keys: |
+            linux-fetchcontent-
+
+      - name: Configure CMake (RelWithDebInfo, ASan+UBSan, -Werror, Ninja + mold)
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
+            -DVPX_WARNINGS_AS_ERRORS=ON \
+            -DVPX_SANITIZER=ASAN_UBSAN
+
+      - name: Build VanPrismX (ASan + UBSan) & Validate Slang Shaders
+        run: cmake --build build
+
+      - name: Verify Lavapipe ICD & Validation Layer Discovery
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: |
+          LVP_ICD=$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -name 'lvp_icd*.json' 2>/dev/null | head -n 1)
+          if [ -z "$LVP_ICD" ]; then
+            echo "Could not find Lavapipe ICD JSON. Available ICDs:"
+            ls -la /usr/share/vulkan/icd.d/ /etc/vulkan/icd.d/ 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          echo "VK_DRIVER_FILES=${LVP_ICD}" >> "$GITHUB_ENV"
+          VK_DRIVER_FILES="${LVP_ICD}" vulkaninfo --summary
+
+      - name: Run Windowed Smoke Test (xvfb + Lavapipe + ASan + UBSan + SyncVal)
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+          ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-19
+          ASAN_OPTIONS: "protect_shadow_gap=0:detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/lsan.supp:print_suppressions=0"
+        run: |
+          timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./build/VanPrismX --smoke-frames 3 --require-validation --sync-val
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload vanprismx.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanprismx-log-linux-asan-ubsan
+          path: vanprismx.log
+          if-no-files-found: ignore
+
+  windows-msvc-asan-smoke:
+    name: Windows Nightly (MSVC x64 ASan)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Resolve latest LunarG Vulkan SDK version (Windows)
+        id: vk-ver
+        shell: pwsh
+        run: |
+          $vkVersion = (curl.exe -fsSL https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
+          "version=$vkVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "VULKAN_SDK=C:\VulkanSDK\$vkVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "C:\VulkanSDK\$vkVersion\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Cache LunarG Vulkan SDK (Windows)
+        id: cache-vulkansdk
+        uses: actions/cache@v4
+        with:
+          path: C:\VulkanSDK
+          key: windows-vulkansdk-v2-${{ steps.vk-ver.outputs.version }}
+
+      - name: Download & Install LunarG Vulkan SDK (Windows)
+        if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $vkVer = "${{ steps.vk-ver.outputs.version }}"
+          $installer = "$env:TEMP\vulkansdk-windows-X64-$vkVer.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$vkVer/windows/vulkansdk-windows-X64-$vkVer.exe"
+          Start-Process -FilePath $installer -ArgumentList "--root", "C:\VulkanSDK\$vkVer", "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait
+          if (Test-Path "C:\Windows\System32\vulkan-1.dll") {
+            Copy-Item "C:\Windows\System32\vulkan-1.dll" "C:\VulkanSDK\$vkVer\Bin\vulkan-1.dll" -Force
+          }
+          Remove-Item $installer -Force
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .fetchcontent
+          key: windows-fetchcontent-${{ hashFiles('cmake/Dependencies.cmake') }}
+          restore-keys: |
+            windows-fetchcontent-
+
+      - name: Configure CMake (RelWithDebInfo, ASan, /WX, Ninja + MSVC cl.exe)
+        run: |
+          cmake -B build -S . -G Ninja `
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DVPX_WARNINGS_AS_ERRORS=ON `
+            -DVPX_SANITIZER=ASAN
+
+      - name: Build VanPrismX (MSVC ASan) & Validate Slang Shaders
+        run: cmake --build build
+
+      - name: Cache Windows Mesa Lavapipe
+        id: cache-mesa
+        uses: actions/cache@v4
+        with:
+          path: .mesa
+          key: windows-mesa-lavapipe-${{ env.MESA_WIN_VERSION }}
+
+      - name: Download & Extract Windows Mesa Lavapipe
+        if: steps.cache-mesa.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".mesa" | Out-Null
+          $url = "https://github.com/pal1000/mesa-dist-win/releases/download/${{ env.MESA_WIN_VERSION }}/mesa3d-${{ env.MESA_WIN_VERSION }}-release-msvc.7z"
+          curl.exe -fSL -o ".mesa/mesa.7z" $url
+          7z x ".mesa/mesa.7z" -o".mesa" -y | Out-Null
+          Remove-Item ".mesa/mesa.7z" -Force
+
+      - name: Register Lavapipe ICD & Validation Layer in Windows Registry
+        shell: pwsh
+        run: |
+          $icdFile = Get-ChildItem -Path ".mesa" -Recurse -Filter "lvp_icd.x86_64.json" | Select-Object -First 1
+          if (-not $icdFile) {
+            Write-Error "Could not find lvp_icd.x86_64.json under .mesa"
+            exit 1
+          }
+          $icdPath = $icdFile.FullName
+          $icdFile.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "Registering Lavapipe ICD: $icdPath"
+          New-Item -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icdPath -Value 0 -PropertyType DWORD -Force | Out-Null
+
+          $layerJson = Join-Path $env:VULKAN_SDK "Bin\VkLayer_khronos_validation.json"
+          if (-not (Test-Path $layerJson)) {
+            Write-Error "Could not find $layerJson"
+            exit 1
+          }
+          Write-Host "Registering Validation Layer: $layerJson"
+          New-Item -Path "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -Name $layerJson -Value 0 -PropertyType DWORD -Force | Out-Null
+
+      - name: Verify Lavapipe ICD & Validation Layer Discovery
+        shell: pwsh
+        run: vulkaninfoSDK.exe --summary
+
+      - name: Run Windowed Smoke Test (Win32 Desktop + Lavapipe + MSVC ASan + Validation)
+        shell: pwsh
+        run: |
+          $env:ASAN_OPTIONS = "halt_on_error=1:strict_string_checks=1"
+          .\build\VanPrismX.exe --smoke-frames 3 --require-validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload vanprismx.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanprismx-log-windows-msvc-asan
+          path: vanprismx.log
+          if-no-files-found: ignore
+
+  linux-tsan-smoke:
+    name: Linux Nightly (Clang TSan)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & Mesa Lavapipe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 \
+            llvm-19 \
+            libclang-rt-19-dev \
+            ninja-build \
+            mold \
+            xvfb \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            pkg-config
+
+      - name: Resolve latest LunarG Vulkan SDK version (Linux)
+        id: vk-ver
+        run: |
+          VK_VERSION=$(curl -fsSL https://vulkan.lunarg.com/sdk/latest/linux.txt | tr -d '[:space:]')
+          echo "version=${VK_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "VULKAN_SDK=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "${{ github.workspace }}/.vulkansdk/${VK_VERSION}/x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Cache LunarG Vulkan SDK (Linux)
+        id: cache-vulkansdk
+        uses: actions/cache@v4
+        with:
+          path: .vulkansdk
+          key: linux-vulkansdk-${{ steps.vk-ver.outputs.version }}
+
+      - name: Download & Extract LunarG Vulkan SDK (Linux)
+        if: steps.cache-vulkansdk.outputs.cache-hit != 'true'
+        run: |
+          VK_VER="${{ steps.vk-ver.outputs.version }}"
+          mkdir -p .vulkansdk
+          if curl -fsSL -o /tmp/vulkansdk.tar.xz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.xz"; then
+            tar -xf /tmp/vulkansdk.tar.xz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.xz
+          else
+            curl -fsSL -o /tmp/vulkansdk.tar.gz "https://sdk.lunarg.com/sdk/download/${VK_VER}/linux/vulkansdk-linux-x86_64-${VK_VER}.tar.gz"
+            tar -xf /tmp/vulkansdk.tar.gz -C .vulkansdk
+            rm -f /tmp/vulkansdk.tar.gz
+          fi
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v4
+        with:
+          path: .fetchcontent
+          key: linux-fetchcontent-${{ hashFiles('cmake/Dependencies.cmake') }}
+          restore-keys: |
+            linux-fetchcontent-
+
+      - name: Configure CMake (RelWithDebInfo, TSan, -Werror, Ninja + mold)
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.fetchcontent" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
+            -DVPX_WARNINGS_AS_ERRORS=ON \
+            -DVPX_SANITIZER=TSAN
+
+      - name: Build VanPrismX (TSan) & Validate Slang Shaders
+        run: cmake --build build
+
+      - name: Verify Lavapipe ICD & Validation Layer Discovery
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: |
+          LVP_ICD=$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -name 'lvp_icd*.json' 2>/dev/null | head -n 1)
+          if [ -z "$LVP_ICD" ]; then
+            echo "Could not find Lavapipe ICD JSON. Available ICDs:"
+            ls -la /usr/share/vulkan/icd.d/ /etc/vulkan/icd.d/ 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          echo "VK_DRIVER_FILES=${LVP_ICD}" >> "$GITHUB_ENV"
+          VK_DRIVER_FILES="${LVP_ICD}" vulkaninfo --summary
+
+      - name: Run Windowed Smoke Test (xvfb + Lavapipe + TSan + SyncVal)
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/tsan.supp:external_symbolizer_path=/usr/bin/llvm-symbolizer-19:halt_on_error=1:history_size=4"
+        run: |
+          timeout 240 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./build/VanPrismX --smoke-frames 3 --require-validation --sync-val
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload vanprismx.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanprismx-log-linux-tsan
           path: vanprismx.log
           if-no-files-found: ignore
