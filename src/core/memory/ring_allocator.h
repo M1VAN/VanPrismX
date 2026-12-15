@@ -87,6 +87,9 @@ public:
         if (size == 0) {
             return std::unexpected(RingAllocatorError::InvalidSize);
         }
+        if (size > m_capacity) {
+            return std::unexpected(RingAllocatorError::ExceedsCapacity);
+        }
 
 #ifdef VPX_ASAN_ACTIVE
         // Align to 8-byte ASan shadow granule and append an 8-byte poisoned redzone
