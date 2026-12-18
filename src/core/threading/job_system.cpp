@@ -127,11 +127,13 @@ JobSystem::Create(const JobSystemCreateInfo& info) noexcept {
         bool ioRegistered = false;
 
         impl->ioThread = std::thread([rawImpl = impl.get(), &ioReady, &ioRegistered]() {
-            ioRegistered = rawImpl->scheduler.RegisterExternalTaskThread();
+            const bool registered = rawImpl->scheduler.RegisterExternalTaskThread();
+            ioRegistered = registered;
             VPX_PROFILE_THREAD_NAME("VPX_Worker_IO");
             ioReady.count_down();
 
-            if (!ioRegistered) {
+            // Check local copy: main thread destroys stack `ioRegistered` after ioReady.wait() returns
+            if (!registered) {
                 return;
             }
 
