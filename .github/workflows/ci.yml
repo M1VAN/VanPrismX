@@ -665,7 +665,7 @@ jobs:
       - name: Run Windowed Smoke Test (xvfb + Lavapipe + TSan + SyncVal)
         env:
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
-          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/tsan.supp:external_symbolizer_path=/usr/bin/llvm-symbolizer-19:halt_on_error=1:history_size=4"
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/tsan.supp:ignore_noninstrumented_modules=1:external_symbolizer_path=/usr/bin/llvm-symbolizer-19:halt_on_error=1:history_size=4"
         run: |
           timeout 240 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./build/VanPrismX --smoke-frames 3 --require-validation --sync-val

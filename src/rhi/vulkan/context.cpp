@@ -18,7 +18,15 @@
         } while (0)
 #endif
 #define VMA_IMPLEMENTATION
+#ifdef _MSC_VER
+    // WHY: Our VMA_ASSERT override calls [[noreturn]] std::abort(), triggering C4702 after VMA_ASSERT(0) inside VMA.
+    #pragma warning(push)
+    #pragma warning(disable: 4702)
+#endif
 #include "rhi/vulkan/context.h"
+#ifdef _MSC_VER
+    #pragma warning(pop)
+#endif
 #include "rhi/vulkan/vk_check.h"
 
 #include <GLFW/glfw3.h>

@@ -1,8 +1,6 @@
-# Uninstrumented internal worker pools & futexes inside Mesa Lavapipe, LLVM, NVIDIA & X11
-called_from_lib:libvulkan_lvp.so
-called_from_lib:libLLVM
-called_from_lib:libnvidia-glcore.so
-called_from_lib:libvulkan_intel.so
-called_from_lib:libvulkan_radeon.so
-called_from_lib:libX11.so
-called_from_lib:libVkLayer_khronos_validation.so
+# Uninstrumented system libraries (X11, Xext, Xi, Wayland, libdecor, Mesa Lavapipe,
+# LLVM, NVIDIA, Vulkan validation layers) are handled via:
+#   TSAN_OPTIONS="ignore_noninstrumented_modules=1:..."
+# Avoid broad called_from_lib rules for C libraries that share mutexes across .so
+# boundaries (e.g. libX11.so locking + libXext.so.6 / libXi.so.6 unlocking), which
+# causes false-positive "unlock of an unlocked mutex" reports.
