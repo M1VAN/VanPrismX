@@ -54,12 +54,9 @@ void Camera::Update(const core::Window& window, float deltaTime) noexcept {
         m_orbitDistance -= io.MouseWheel * m_zoomSpeed;
         m_orbitDistance = std::max(0.1f, m_orbitDistance);
 
-        float yawRad = glm::radians(m_yaw);
-        float pitchRad = glm::radians(m_pitch);
-        m_position.x = m_target.x + m_orbitDistance * std::cos(pitchRad) * std::cos(yawRad);
-        m_position.y = m_target.y + m_orbitDistance * std::sin(pitchRad);
-        m_position.z = m_target.z + m_orbitDistance * std::cos(pitchRad) * std::sin(yawRad);
-        m_forward = glm::normalize(m_target - m_position);
+        // (m_yaw, m_pitch) always represent m_forward (target - position), never target -> position
+        UpdateVectorsFromAngles();
+        m_position = m_target - m_forward * m_orbitDistance;
     }
 
 
@@ -103,22 +100,14 @@ void Camera::ProcessOrbitInput(const core::Window& window, float deltaTime) noex
         m_pitch += static_cast<float>(deltaY) * m_mouseSensitivity;
         m_pitch = std::clamp(m_pitch, -89.0f, 89.0f); // Prevent gimbal lock
 
-        // Calculate Position on Sphere around Target
-        float yawRad = glm::radians(m_yaw);
-        float pitchRad = glm::radians(m_pitch);
-
-        m_position.x = m_target.x + (m_orbitDistance * std::cos(pitchRad) * std::cos(yawRad));
-        m_position.y = m_target.y + (m_orbitDistance * std::sin(pitchRad));
-        m_position.z = m_target.z + (m_orbitDistance * std::cos(pitchRad) * std::sin(yawRad));
-
-        m_forward = glm::normalize(m_target - m_position);
-        m_right = glm::normalize(glm::cross(m_forward, glm::vec3(0.0f, 1.0f, 0.0f)));
-        m_up = glm::normalize(glm::cross(m_right, m_forward));
+        // Position camera behind target along m_forward so Orbit and Fly share (m_yaw, m_pitch)
+        UpdateVectorsFromAngles();
+        m_position = m_target - m_forward * m_orbitDistance;
     }
     // Pan Translation (Middle Click Drag)
     else if (middleDown) {
         float panSpeed = 0.002f * m_orbitDistance;
-        glm::vec3 panOffset = (-m_right * static_cast<float>(deltaX) + m_up * static_cast<float>(deltaY)) * panSpeed;
+        glm::vec3 panOffset = (-m_right * static_cast<float>(deltaX) - m_up * static_cast<float>(deltaY)) * panSpeed;
         m_position += panOffset;
         m_target += panOffset;
     }

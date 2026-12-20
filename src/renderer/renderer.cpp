@@ -685,6 +685,10 @@ void Renderer::UpdateTimings() noexcept {
 }
 
 void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
+    // Begin ImGui frame BEFORE m_camera.Update() so io.MouseWheel and WantCapture*
+    // are populated for the current frame (ImGui::EndFrame() resets io.MouseWheel to 0).
+    m_imguiLayer->BeginFrame();
+
     if (m_window) {
         m_camera.Update(*m_window, deltaTime);
     }
@@ -720,7 +724,6 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
         .exposureEV = m_exposureEV
     };
 
-    m_imguiLayer->BeginFrame();
     const auto& gpuInfo = m_context->GetGpuInfo();
     double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
     m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo, &renderInfo);
