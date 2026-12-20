@@ -125,3 +125,43 @@ target_compile_options(enkiTS PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-fno-exceptions -fno-rtti>
     $<$<CXX_COMPILER_ID:MSVC>:/EHs-c- /GR->
 )
+
+# 11. GoogleTest (Tier 0 CPU & Tier 1 GPU Test Runner)
+if(VPX_BUILD_TESTS)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG        v1.17.0
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(googletest)
+
+    foreach(_gtest_tgt IN ITEMS gtest gtest_main)
+        if(TARGET ${_gtest_tgt})
+            if(MSVC)
+                # GoogleTest sets -EHsc -D_HAS_EXCEPTIONS=1 in COMPILE_FLAGS, which CMake emits
+                # after COMPILE_DEFINITIONS and overrides _HAS_EXCEPTIONS=0 (C4530 under -WX /EHs-c-).
+                get_target_property(_gtest_flags ${_gtest_tgt} COMPILE_FLAGS)
+                if(_gtest_flags)
+                    string(REPLACE "-EHsc" "-EHs-c-" _gtest_flags "${_gtest_flags}")
+                    string(REPLACE "-D_HAS_EXCEPTIONS=1" "-D_HAS_EXCEPTIONS=0" _gtest_flags "${_gtest_flags}")
+                    set_target_properties(${_gtest_tgt} PROPERTIES COMPILE_FLAGS "${_gtest_flags}")
+                endif()
+            endif()
+            target_compile_options(${_gtest_tgt} PRIVATE
+                $<$<CXX_COMPILER_ID:GNU,Clang>:-fno-exceptions -fno-rtti>
+                $<$<AND:$<CXX_COMPILER_ID:Clang>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,20>>:-Wno-character-conversion>
+                $<$<CXX_COMPILER_ID:MSVC>:/EHs-c- /GR->
+            )
+            target_compile_definitions(${_gtest_tgt} PUBLIC
+                GTEST_HAS_EXCEPTIONS=0
+                GTEST_HAS_RTTI=0
+                $<$<CXX_COMPILER_ID:MSVC>:_HAS_EXCEPTIONS=0>
+            )
+        endif()
+    endforeach()
+endif()

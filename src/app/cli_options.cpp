@@ -6,7 +6,7 @@
 
 namespace vpx::app {
 
-std::optional<CliOptions> ParseCliArgs(int argc, char** argv) noexcept {
+std::expected<CliOptions, CliParseError> ParseCliArgs(int argc, const char* const* argv) noexcept {
     CliOptions opts{};
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
@@ -21,14 +21,14 @@ std::optional<CliOptions> ParseCliArgs(int argc, char** argv) noexcept {
         } else if (arg == "--smoke-frames") {
             if (i + 1 >= argc) {
                 VPX_LOG_ERROR(App, "--smoke-frames requires a positive integer argument");
-                return std::nullopt;
+                return std::unexpected(CliParseError::MissingValue);
             }
             std::string_view val(argv[++i]);
             uint32_t count = 0;
             auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), count);
             if (ec != std::errc{} || ptr != val.data() + val.size() || count == 0) {
                 VPX_LOG_ERROR(App, "Invalid --smoke-frames value '{}'", val);
-                return std::nullopt;
+                return std::unexpected(CliParseError::InvalidValue);
             }
             opts.smokeFrames = count;
         } else {

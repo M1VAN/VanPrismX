@@ -116,10 +116,14 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO=OFF \
-            -DVPX_WARNINGS_AS_ERRORS=ON
+            -DVPX_WARNINGS_AS_ERRORS=ON \
+            -DVPX_BUILD_TESTS=ON
 
       - name: Build VanPrismX & Validate Slang Shaders
         run: cmake --build build
+
+      - name: Run Tier 0 CPU Unit Tests (CTest)
+        run: ctest --test-dir build -L unit --output-on-failure --output-junit build/junit-unit.xml
 
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         env:
@@ -154,12 +158,14 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Upload vanprismx.log
+      - name: Upload vanprismx.log & JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-linux-${{ matrix.compiler.name }}
-          path: vanprismx.log
+          path: |
+            vanprismx.log
+            build/junit-unit.xml
           if-no-files-found: ignore
 
   windows-build-and-smoke:
@@ -229,10 +235,17 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO=OFF `
-            -DVPX_WARNINGS_AS_ERRORS=ON
+            -DVPX_WARNINGS_AS_ERRORS=ON `
+            -DVPX_BUILD_TESTS=ON
 
       - name: Build VanPrismX & Validate Slang Shaders
         run: cmake --build build
+
+      - name: Run Tier 0 CPU Unit Tests (CTest)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -L unit --output-on-failure --output-junit build/junit-unit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache Windows Mesa Lavapipe
         id: cache-mesa
@@ -288,12 +301,14 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Upload vanprismx.log
+      - name: Upload vanprismx.log & JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-windows-msvc
-          path: vanprismx.log
+          path: |
+            vanprismx.log
+            build/junit-unit.xml
           if-no-files-found: ignore
 
   linux-asan-ubsan-smoke:
@@ -380,10 +395,19 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
             -DVPX_WARNINGS_AS_ERRORS=ON \
+            -DVPX_BUILD_TESTS=ON \
             -DVPX_SANITIZER=ASAN_UBSAN
 
       - name: Build VanPrismX (ASan + UBSan) & Validate Slang Shaders
         run: cmake --build build
+
+      - name: Run Tier 0 CPU Unit Tests (ASan + UBSan + LSan)
+        env:
+          ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-19
+          ASAN_OPTIONS: "protect_shadow_gap=0:detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/lsan.supp:print_suppressions=0"
+        run: ctest --test-dir build -L unit --output-on-failure --output-junit build/junit-unit.xml
 
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         env:
@@ -414,12 +438,14 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Upload vanprismx.log
+      - name: Upload vanprismx.log & JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-linux-asan-ubsan
-          path: vanprismx.log
+          path: |
+            vanprismx.log
+            build/junit-unit.xml
           if-no-files-found: ignore
 
   windows-msvc-asan-smoke:
@@ -490,10 +516,18 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DVPX_WARNINGS_AS_ERRORS=ON `
+            -DVPX_BUILD_TESTS=ON `
             -DVPX_SANITIZER=ASAN
 
       - name: Build VanPrismX (MSVC ASan) & Validate Slang Shaders
         run: cmake --build build
+
+      - name: Run Tier 0 CPU Unit Tests (MSVC ASan)
+        shell: pwsh
+        run: |
+          $env:ASAN_OPTIONS = "halt_on_error=1:strict_string_checks=1"
+          ctest --test-dir build -L unit --output-on-failure --output-junit build/junit-unit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache Windows Mesa Lavapipe
         id: cache-mesa
@@ -550,12 +584,14 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Upload vanprismx.log
+      - name: Upload vanprismx.log & JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-windows-msvc-asan
-          path: vanprismx.log
+          path: |
+            vanprismx.log
+            build/junit-unit.xml
           if-no-files-found: ignore
 
   linux-tsan-smoke:
@@ -643,10 +679,16 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
             -DVPX_WARNINGS_AS_ERRORS=ON \
+            -DVPX_BUILD_TESTS=ON \
             -DVPX_SANITIZER=TSAN
 
       - name: Build VanPrismX (TSan) & Validate Slang Shaders
         run: cmake --build build
+
+      - name: Run Tier 0 CPU Unit Tests (TSan - Zero Suppressions)
+        env:
+          TSAN_OPTIONS: "external_symbolizer_path=/usr/bin/llvm-symbolizer-19:halt_on_error=1:history_size=4"
+        run: ctest --test-dir build -L unit --output-on-failure --output-junit build/junit-unit.xml
 
       - name: Verify Lavapipe ICD & Validation Layer Discovery
         env:
@@ -674,10 +716,12 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Upload vanprismx.log
+      - name: Upload vanprismx.log & JUnit results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vanprismx-log-linux-tsan
-          path: vanprismx.log
+          path: |
+            vanprismx.log
+            build/junit-unit.xml
           if-no-files-found: ignore

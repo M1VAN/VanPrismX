@@ -61,6 +61,7 @@ public:
 
     RingAllocator& operator=(RingAllocator&& other) noexcept {
         if (this != &other) {
+            UnpoisonAll();
             m_capacity = other.m_capacity;
             m_head = other.m_head;
             m_tail = other.m_tail;

@@ -10,7 +10,6 @@
 #include <condition_variable>
 #include <deque>
 #include <format>
-#include <latch>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -123,16 +122,26 @@ JobSystem::Create(const JobSystemCreateInfo& info) noexcept {
 
     if (info.reservePinnedIoThread) {
         impl->hasIoThread = true;
-        std::latch ioReady{1};
+        // Mutex + CV instead of std::latch: GCC 16 libstdc++ atomic_wait can skip
+        // the instrumented acquire load on wake, causing a TSan false positive.
+        std::mutex ioReadyMutex;
+        std::condition_variable ioReadyCv;
+        bool ioReady = false;
         bool ioRegistered = false;
 
-        impl->ioThread = std::thread([rawImpl = impl.get(), &ioReady, &ioRegistered]() {
+        impl->ioThread = std::thread([rawImpl = impl.get(), &ioReadyMutex, &ioReadyCv, &ioReady, &ioRegistered]() {
             const bool registered = rawImpl->scheduler.RegisterExternalTaskThread();
-            ioRegistered = registered;
             VPX_PROFILE_THREAD_NAME("VPX_Worker_IO");
-            ioReady.count_down();
+            {
+                std::lock_guard<std::mutex> lock(ioReadyMutex);
+                ioRegistered = registered;
+                ioReady = true;
+                // Notify while holding ioReadyMutex so main thread cannot destroy stack ioReadyCv
+                // before notify_one() returns.
+                ioReadyCv.notify_one();
+            }
 
-            // Check local copy: main thread destroys stack `ioRegistered` after ioReady.wait() returns
+            // Check local copy: main thread destroys stack `ioRegistered` after ioReadyCv.wait() returns
             if (!registered) {
                 return;
             }
@@ -141,7 +150,10 @@ JobSystem::Create(const JobSystemCreateInfo& info) noexcept {
             rawImpl->scheduler.DeRegisterExternalTaskThread();
         });
 
-        ioReady.wait();
+        {
+            std::unique_lock<std::mutex> lock(ioReadyMutex);
+            ioReadyCv.wait(lock, [&ioReady] { return ioReady; });
+        }
         if (!ioRegistered) {
             return std::unexpected(JobSystemError::InitFailed);
         }
