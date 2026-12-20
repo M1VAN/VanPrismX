@@ -103,6 +103,7 @@ public:
 
     [[nodiscard]] const QueueFamilyIndices& GetQueueFamilies() const noexcept { return m_queueFamilies; }
     [[nodiscard]] const GpuDeviceInfo& GetGpuInfo() const noexcept { return m_gpuInfo; }
+    [[nodiscard]] bool IsHeadless() const noexcept { return m_headless; }
     [[nodiscard]] uint32_t GetValidationErrorCount() const noexcept {
         return m_validation.GetErrorCount();
     }
@@ -145,6 +146,7 @@ private:
     ValidationLayer m_validation;
     std::atomic<uint32_t>* m_externalValidationErrorCounter = nullptr;
     mutable std::mutex m_sharedQueueMutex;
+    bool m_headless = false;
 };
 
 } // End of namespace vpx::rhi

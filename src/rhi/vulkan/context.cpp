@@ -66,7 +66,8 @@ Context::Context(Context&& other) noexcept
     , m_computeQueue(other.m_computeQueue)
     , m_transferQueue(other.m_transferQueue)
     , m_validation(std::move(other.m_validation))
-    , m_externalValidationErrorCounter(other.m_externalValidationErrorCounter) {
+    , m_externalValidationErrorCounter(other.m_externalValidationErrorCounter)
+    , m_headless(other.m_headless) {
 
     other.m_instance = VK_NULL_HANDLE;
     other.m_surface = VK_NULL_HANDLE;
@@ -79,6 +80,7 @@ Context::Context(Context&& other) noexcept
     other.m_transferQueue = VK_NULL_HANDLE;
     other.m_queueFamilies = {};
     other.m_externalValidationErrorCounter = nullptr;
+    other.m_headless = false;
 }
 
 Context& Context::operator=(Context&& other) noexcept {
@@ -98,6 +100,7 @@ Context& Context::operator=(Context&& other) noexcept {
         m_transferQueue = other.m_transferQueue;
         m_validation = std::move(other.m_validation);
         m_externalValidationErrorCounter = other.m_externalValidationErrorCounter;
+        m_headless = other.m_headless;
 
         other.m_instance = VK_NULL_HANDLE;
         other.m_surface = VK_NULL_HANDLE;
@@ -110,6 +113,7 @@ Context& Context::operator=(Context&& other) noexcept {
         other.m_transferQueue = VK_NULL_HANDLE;
         other.m_queueFamilies = {};
         other.m_externalValidationErrorCounter = nullptr;
+        other.m_headless = false;
     }
     return *this;
 }
@@ -130,6 +134,7 @@ Context::Create(const ContextCreateInfo& info) noexcept {
 }
 
 std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo& info) noexcept {
+    m_headless = (info.window == nullptr);
     m_externalValidationErrorCounter = info.validationErrorCounter;
     if (volkInitialize() != VK_SUCCESS) {
         VPX_LOG_FATAL(RHI, "Failed to initialize volk Vulkan meta-loader!");
@@ -167,11 +172,13 @@ std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInf
         .apiVersion = VK_API_VERSION_1_3
     };
 
-    uint32_t glfwExtCount = 0;
-    const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtCount);
     std::vector<const char*> extensions;
-    if (glfwExtensions && glfwExtCount > 0) {
-        extensions.assign(glfwExtensions, glfwExtensions + glfwExtCount);
+    if (info.window != nullptr) {
+        uint32_t glfwExtCount = 0;
+        const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtCount);
+        if (glfwExtensions && glfwExtCount > 0) {
+            extensions.assign(glfwExtensions, glfwExtensions + glfwExtCount);
+        }
     }
 
     std::vector<const char*> layers;
@@ -271,19 +278,21 @@ QueueFamilyIndices Context::FindQueueFamilies(VkPhysicalDevice device) noexcept 
 
 namespace {
 
-[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device) noexcept {
+[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device, bool requireSwapchain) noexcept {
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
     std::vector<VkExtensionProperties> available(extCount);
     vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
 
-    constexpr std::array<const char*, 3> k_RequiredExts = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+    std::vector<const char*> requiredExts = {
         VK_EXT_MESH_SHADER_EXTENSION_NAME,
         VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
     };
+    if (requireSwapchain) {
+        requiredExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
 
-    for (const char* req : k_RequiredExts) {
+    for (const char* req : requiredExts) {
         bool found = false;
         for (const auto& ext : available) {
             if (std::strcmp(ext.extensionName, req) == 0) {
@@ -296,8 +305,8 @@ namespace {
     return true;
 }
 
-[[nodiscard]] bool SupportsRequiredFeatures(VkPhysicalDevice device) noexcept {
-    if (!SupportsRequiredDeviceExtensions(device)) return false;
+[[nodiscard]] bool SupportsRequiredFeatures(VkPhysicalDevice device, bool requireSwapchain) noexcept {
+    if (!SupportsRequiredDeviceExtensions(device, requireSwapchain)) return false;
 
     VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
@@ -366,7 +375,7 @@ bool Context::SelectPhysicalDevice() noexcept {
             props.apiVersion >= VK_API_VERSION_1_3) {
 
             QueueFamilyIndices indices = FindQueueFamilies(device);
-            if (indices.IsComplete() && SupportsRequiredFeatures(device)) {
+            if (indices.IsComplete() && SupportsRequiredFeatures(device, !m_headless)) {
                 selectedDevice = device;
                 selectedIndices = indices;
                 break; // Found a valid Discrete GPU, stop searching immediately
@@ -384,7 +393,7 @@ bool Context::SelectPhysicalDevice() noexcept {
 
             if (props.apiVersion >= VK_API_VERSION_1_3) {
                 QueueFamilyIndices indices = FindQueueFamilies(device);
-                if (indices.IsComplete() && SupportsRequiredFeatures(device)) {
+                if (indices.IsComplete() && SupportsRequiredFeatures(device, !m_headless)) {
                     selectedDevice = device;
                     selectedIndices = indices;
                     break;
@@ -519,11 +528,13 @@ bool Context::CreateLogicalDevice() noexcept {
         .bufferDeviceAddress = VK_TRUE
     };
 
-    const std::vector<const char*> deviceExtensions = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+    std::vector<const char*> deviceExtensions = {
         VK_EXT_MESH_SHADER_EXTENSION_NAME,
         VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
     };
+    if (!m_headless) {
+        deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
 
     // Enable Vulkan 1.0 Core Features
     VkPhysicalDeviceFeatures deviceFeatures10{};

@@ -33,7 +33,7 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
         .height = resolution,
         .mipLevels = 1,
         .format = VK_FORMAT_R16G16_SFLOAT,
-        .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .debugName = "IBL_DfgBrdfLut"
     });
     if (!imgRes.has_value()) {

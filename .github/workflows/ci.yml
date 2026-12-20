@@ -139,6 +139,19 @@ jobs:
           echo "VK_DRIVER_FILES=${LVP_ICD}" >> "$GITHUB_ENV"
           VK_DRIVER_FILES="${LVP_ICD}" vulkaninfo --summary
 
+      - name: Run Tier 1 Headless GPU Tests (Lavapipe + Validation + SyncVal)
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: ctest --test-dir build -L "^gpu$" --output-on-failure --output-junit build/junit-gpu.xml
+
+      - name: Run Tier 1 Headless GPU Tests (Lavapipe + GPU-AV)
+        if: matrix.compiler.name == 'clang'
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+        run: |
+          ulimit -n 4096 || true
+          ctest --test-dir build -L "^gpu-av$" --output-on-failure --output-junit build/junit-gpu-av.xml
+
       - name: Run Windowed Smoke Test (xvfb + Lavapipe + Validation + SyncVal)
         env:
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
@@ -151,6 +164,7 @@ jobs:
         env:
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
         run: |
+          ulimit -n 4096 || true
           timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./build/VanPrismX --smoke-frames 2 --require-validation --gpu-av
 
@@ -166,6 +180,8 @@ jobs:
           path: |
             vanprismx.log
             build/junit-unit.xml
+            build/junit-gpu.xml
+            build/junit-gpu-av.xml
           if-no-files-found: ignore
 
   windows-build-and-smoke:
@@ -291,6 +307,12 @@ jobs:
         shell: pwsh
         run: vulkaninfoSDK.exe --summary
 
+      - name: Run Tier 1 Headless GPU Tests (Lavapipe + Validation + SyncVal)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -L "^gpu$" --output-on-failure --output-junit build/junit-gpu.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Windowed Smoke Test (Win32 Desktop + Lavapipe + Validation + SyncVal)
         shell: pwsh
         run: |
@@ -309,6 +331,8 @@ jobs:
           path: |
             vanprismx.log
             build/junit-unit.xml
+            build/junit-gpu.xml
+            build/junit-gpu-av.xml
           if-no-files-found: ignore
 
   linux-asan-ubsan-smoke:
@@ -423,6 +447,15 @@ jobs:
           echo "VK_DRIVER_FILES=${LVP_ICD}" >> "$GITHUB_ENV"
           VK_DRIVER_FILES="${LVP_ICD}" vulkaninfo --summary
 
+      - name: Run Tier 1 Headless GPU Tests (Lavapipe + ASan + UBSan + SyncVal)
+        env:
+          VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
+          ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-19
+          ASAN_OPTIONS: "protect_shadow_gap=0:detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tools/sanitizers/lsan.supp:print_suppressions=0"
+        run: ctest --test-dir build -L "^gpu$" --output-on-failure --output-junit build/junit-gpu.xml
+
       - name: Run Windowed Smoke Test (xvfb + Lavapipe + ASan + UBSan + SyncVal)
         env:
           VK_ADD_LAYER_PATH: ${{ env.VULKAN_SDK }}/share/vulkan/explicit_layer.d
@@ -446,6 +479,8 @@ jobs:
           path: |
             vanprismx.log
             build/junit-unit.xml
+            build/junit-gpu.xml
+            build/junit-gpu-av.xml
           if-no-files-found: ignore
 
   windows-msvc-asan-smoke:
@@ -592,6 +627,8 @@ jobs:
           path: |
             vanprismx.log
             build/junit-unit.xml
+            build/junit-gpu.xml
+            build/junit-gpu-av.xml
           if-no-files-found: ignore
 
   linux-tsan-smoke:
@@ -724,4 +761,6 @@ jobs:
           path: |
             vanprismx.log
             build/junit-unit.xml
+            build/junit-gpu.xml
+            build/junit-gpu-av.xml
           if-no-files-found: ignore

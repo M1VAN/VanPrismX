@@ -87,3 +87,84 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/fullscreen.mesh.spv"
         "${SHADER_BIN_DIR}/tonemap.frag.spv"
 )
+
+if(VPX_BUILD_TESTS)
+    set(TEST_SHADER_SRC_DIR "${PROJECT_SOURCE_DIR}/tests/shaders")
+    set(TEST_SHADER_BIN_DIR "${SHADER_BIN_DIR}/tests")
+    file(MAKE_DIRECTORY "${TEST_SHADER_BIN_DIR}")
+
+    set(TEST_SHADER_COMMON_FILES
+        "${TEST_SHADER_SRC_DIR}/test_harness.slang"
+    )
+
+    function(vpx_add_test_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
+        set(SLANG_DEPFILE "${TEST_SHADER_BIN_DIR}/${OUTPUT_FILE}.d")
+        set(DEPFILE_ARG "")
+        if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+            set(DEPFILE_ARG DEPFILE "${SLANG_DEPFILE}")
+        endif()
+        add_custom_command(
+            OUTPUT "${TEST_SHADER_BIN_DIR}/${OUTPUT_FILE}"
+            COMMAND ${SLANG_COMPILER} "${TEST_SHADER_SRC_DIR}/${SOURCE_FILE}"
+                    -I "${SHADER_SRC_DIR}"
+                    -I "${TEST_SHADER_SRC_DIR}"
+                    -stage ${STAGE}
+                    -target spirv
+                    -profile spirv_1_6
+                    -capability spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle
+                    -fvk-use-scalar-layout
+                    -warnings-as-errors all
+                    -Wno-41012
+                    ${VPX_SLANG_DEBUG_FLAGS}
+                    -depfile "${SLANG_DEPFILE}"
+                    -entry main
+                    -o "${TEST_SHADER_BIN_DIR}/${OUTPUT_FILE}"
+            COMMAND ${SPIRV_VAL}
+                    --target-env vulkan1.3
+                    --scalar-block-layout
+                    "${TEST_SHADER_BIN_DIR}/${OUTPUT_FILE}"
+            DEPENDS "${TEST_SHADER_SRC_DIR}/${SOURCE_FILE}" ${SHADER_COMMON_FILES} ${TEST_SHADER_COMMON_FILES}
+            ${DEPFILE_ARG}
+            COMMENT "Compiling & Validating Test Slang Shader (${STAGE}): ${SOURCE_FILE}"
+            VERBATIM
+        )
+    endfunction()
+
+    vpx_add_test_slang_shader("test_barycentrics.comp.slang" compute "test_barycentrics.comp.spv")
+    vpx_add_test_slang_shader("test_pbr.comp.slang"          compute "test_pbr.comp.spv")
+    vpx_add_test_slang_shader("test_tonemap.comp.slang"      compute "test_tonemap.comp.spv")
+
+    # Emit reflection JSON for ABI parity verification (zero extra runtime cost)
+    set(VPX_ABI_REFLECT_JSON "${TEST_SHADER_BIN_DIR}/abi_reflect.reflect.json")
+    add_custom_command(
+        OUTPUT "${VPX_ABI_REFLECT_JSON}" "${TEST_SHADER_BIN_DIR}/abi_reflect.comp.spv"
+        COMMAND ${SLANG_COMPILER} "${TEST_SHADER_SRC_DIR}/abi_reflect.comp.slang"
+                -I "${SHADER_SRC_DIR}"
+                -stage compute
+                -target spirv
+                -profile spirv_1_6
+                -capability spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle
+                -fvk-use-scalar-layout
+                -warnings-as-errors all
+                -Wno-41012
+                ${VPX_SLANG_DEBUG_FLAGS}
+                -reflection-json "${VPX_ABI_REFLECT_JSON}"
+                -entry main
+                -o "${TEST_SHADER_BIN_DIR}/abi_reflect.comp.spv"
+        COMMAND ${SPIRV_VAL}
+                --target-env vulkan1.3
+                --scalar-block-layout
+                "${TEST_SHADER_BIN_DIR}/abi_reflect.comp.spv"
+        DEPENDS "${TEST_SHADER_SRC_DIR}/abi_reflect.comp.slang" ${SHADER_COMMON_FILES}
+        COMMENT "Generating Slang Reflection JSON: abi_reflect.reflect.json"
+        VERBATIM
+    )
+
+    add_custom_target(vpx_test_shaders
+        DEPENDS
+            "${TEST_SHADER_BIN_DIR}/test_barycentrics.comp.spv"
+            "${TEST_SHADER_BIN_DIR}/test_pbr.comp.spv"
+            "${TEST_SHADER_BIN_DIR}/test_tonemap.comp.spv"
+            "${VPX_ABI_REFLECT_JSON}"
+    )
+endif()
