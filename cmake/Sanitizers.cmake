@@ -141,7 +141,7 @@ function(vpx_apply_sanitizers_to_deps)
     endif()
 
     if(_dep_mem_flags)
-        foreach(_dep IN ITEMS ktx glfw)
+        foreach(_dep IN ITEMS ktx glfw gtest gtest_main)
             if(TARGET ${_dep})
                 target_compile_options(${_dep} PRIVATE ${_dep_mem_flags})
             endif()
@@ -155,20 +155,24 @@ endfunction()
 function(vpx_deploy_msvc_asan_runtime target)
     if(MSVC AND VPX_SANITIZER STREQUAL "ASAN")
         get_filename_component(_vpx_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        find_file(VPX_MSVC_ASAN_DLL
-            NAMES clang_rt.asan_dynamic-x86_64.dll
-            PATHS "${_vpx_msvc_bin_dir}"
-            NO_DEFAULT_PATH
-        )
-        if(VPX_MSVC_ASAN_DLL)
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${VPX_MSVC_ASAN_DLL}"
-                    "$<TARGET_FILE_DIR:${target}>"
-                COMMENT "Copying MSVC ASan runtime DLL (${VPX_MSVC_ASAN_DLL})"
-            )
+        set(_vpx_asan_rel "${_vpx_msvc_bin_dir}/clang_rt.asan_dynamic-x86_64.dll")
+        set(_vpx_asan_dbg "${_vpx_msvc_bin_dir}/clang_rt.asan_dbg_dynamic-x86_64.dll")
+        if(EXISTS "${_vpx_asan_rel}" AND EXISTS "${_vpx_asan_dbg}")
+            set(_vpx_asan_dll "$<IF:$<CONFIG:Debug>,${_vpx_asan_dbg},${_vpx_asan_rel}>")
+        elseif(EXISTS "${_vpx_asan_rel}")
+            set(_vpx_asan_dll "${_vpx_asan_rel}")
+        elseif(EXISTS "${_vpx_asan_dbg}")
+            set(_vpx_asan_dll "${_vpx_asan_dbg}")
         else()
-            message(WARNING "clang_rt.asan_dynamic-x86_64.dll not found next to ${CMAKE_CXX_COMPILER}")
+            message(WARNING "MSVC ASan runtime DLL not found next to ${CMAKE_CXX_COMPILER}")
+            return()
         endif()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${_vpx_asan_dll}"
+                "$<TARGET_FILE_DIR:${target}>"
+            COMMENT "Copying MSVC ASan runtime DLL"
+            VERBATIM
+        )
     endif()
 endfunction()

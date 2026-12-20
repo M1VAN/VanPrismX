@@ -1,9 +1,14 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
+#include <expected>
 
 namespace vpx::app {
+
+enum class CliParseError : uint8_t {
+    MissingValue,
+    InvalidValue
+};
 
 struct CliOptions {
     uint32_t smokeFrames = 0;
@@ -13,6 +18,6 @@ struct CliOptions {
     bool shaderPrintf = false;
 };
 
-[[nodiscard]] std::optional<CliOptions> ParseCliArgs(int argc, char** argv) noexcept;
+[[nodiscard]] std::expected<CliOptions, CliParseError> ParseCliArgs(int argc, const char* const* argv) noexcept;
 
 } // End of namespace vpx::app

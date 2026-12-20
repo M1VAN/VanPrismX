@@ -12,6 +12,7 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
 
 option(VPX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(VPX_BUILD_TESTS "Build VanPrismX GoogleTest suites" ON)
 
 # Configure sanitizer options BEFORE Dependencies.cmake (forces Tracy=OFF and IPO=OFF)
 include(cmake/Sanitizers.cmake)
@@ -22,6 +23,11 @@ include(cmake/CompilerOptions.cmake)
 include(cmake/SlangShaders.cmake)
 
 add_subdirectory(src)
+
+if(VPX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 # Optional External Asset Fetcher Target
 find_package(Python3 COMPONENTS Interpreter)

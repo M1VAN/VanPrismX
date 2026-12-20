@@ -13,7 +13,8 @@
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
         "CMAKE_CXX_SCAN_FOR_MODULES": "OFF",
-        "VPX_WARNINGS_AS_ERRORS": "ON"
+        "VPX_WARNINGS_AS_ERRORS": "ON",
+        "VPX_BUILD_TESTS": "ON"
       }
     },
     {
@@ -80,6 +81,52 @@
     {
       "name": "windows-msvc-asan",
       "configurePreset": "windows-msvc-asan"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-clang-asan-ubsan",
+      "configurePreset": "linux-clang-asan-ubsan",
+      "filter": {
+        "include": { "label": "unit" }
+      },
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/linux-clang-asan-ubsan/junit-unit.xml"
+      },
+      "environment": {
+        "ASAN_OPTIONS": "protect_shadow_gap=0:detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1:halt_on_error=1:abort_on_error=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
+        "LSAN_OPTIONS": "suppressions=${sourceDir}/tools/sanitizers/lsan.supp:print_suppressions=0"
+      }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "configurePreset": "linux-clang-tsan",
+      "filter": {
+        "include": { "label": "unit" }
+      },
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/linux-clang-tsan/junit-unit.xml"
+      },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1:history_size=4"
+      }
+    },
+    {
+      "name": "windows-msvc-asan",
+      "configurePreset": "windows-msvc-asan",
+      "filter": {
+        "include": { "label": "unit" }
+      },
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/windows-msvc-asan/junit-unit.xml"
+      },
+      "environment": {
+        "ASAN_OPTIONS": "halt_on_error=1:strict_string_checks=1"
+      }
     }
   ]
 }
