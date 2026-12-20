@@ -53,9 +53,6 @@ public:
     [[nodiscard]] std::expected<void, VisibilityBufferError>
     Resize(uint32_t width, uint32_t height) noexcept;
 
-    // Automated Synchronization2 layout transition
-    void TransitionLayout(VkCommandBuffer cmd, VkImageLayout newLayout) noexcept;
-
     // Pre-baked Dynamic Rendering attachment info with ~0u clear value
     [[nodiscard]] VkRenderingAttachmentInfo GetColorAttachmentInfo(
         VkAttachmentLoadOp loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
@@ -71,7 +68,6 @@ public:
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] uint32_t GetWidth() const noexcept { return m_extent.width; }
     [[nodiscard]] uint32_t GetHeight() const noexcept { return m_extent.height; }
-    [[nodiscard]] VkImageLayout GetCurrentLayout() const noexcept { return m_currentLayout; }
 
 private:
     [[nodiscard]] std::expected<void, VisibilityBufferError> CreateInternal() noexcept;
@@ -81,7 +77,6 @@ private:
     VmaAllocation m_allocation = VK_NULL_HANDLE;
     VkImageView m_imageView = VK_NULL_HANDLE;
     VkExtent2D m_extent{ 0, 0};
-    VkImageLayout m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::string m_debugName;
 };
 

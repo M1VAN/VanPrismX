@@ -1,7 +1,10 @@
 #include "renderer/passes/resolve_pass.h"
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/vk_check.h"
+
+#include <array>
 
 namespace vpx::renderer {
 
@@ -110,9 +113,29 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         return;
     }
 
-    params.visibilityBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    params.hdrColorBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_GENERAL);
+    // Batch VisibilityBuffer (COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL)
+    // and HdrColorBuffer (UNDEFINED -> GENERAL) into a single Sync2 barrier.
+    const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
+        rhi::MakeImageBarrier(
+            params.visibilityBuffer.GetImage(),
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        ),
+        rhi::MakeImageBarrier(
+            params.hdrColorBuffer.GetImage(),
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        )
+    }};
+    rhi::CmdImageBarriers(cmd, preBarriers);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline->GetHandle());
 

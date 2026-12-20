@@ -22,7 +22,6 @@ HdrColorBuffer::HdrColorBuffer(HdrColorBuffer&& other) noexcept
     , m_allocation(other.m_allocation)
     , m_imageView(other.m_imageView)
     , m_extent(other.m_extent)
-    , m_currentLayout(other.m_currentLayout)
     , m_debugName(std::move(other.m_debugName)) {
 
     other.m_context = nullptr;
@@ -30,7 +29,6 @@ HdrColorBuffer::HdrColorBuffer(HdrColorBuffer&& other) noexcept
     other.m_allocation = VK_NULL_HANDLE;
     other.m_imageView = VK_NULL_HANDLE;
     other.m_extent = { 0, 0 };
-    other.m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 HdrColorBuffer& HdrColorBuffer::operator=(HdrColorBuffer&& other) noexcept {
@@ -42,7 +40,6 @@ HdrColorBuffer& HdrColorBuffer::operator=(HdrColorBuffer&& other) noexcept {
         m_allocation = other.m_allocation;
         m_imageView = other.m_imageView;
         m_extent = other.m_extent;
-        m_currentLayout = other.m_currentLayout;
         m_debugName = std::move(other.m_debugName);
 
         other.m_context = nullptr;
@@ -50,7 +47,6 @@ HdrColorBuffer& HdrColorBuffer::operator=(HdrColorBuffer&& other) noexcept {
         other.m_allocation = VK_NULL_HANDLE;
         other.m_imageView = VK_NULL_HANDLE;
         other.m_extent = { 0, 0 };
-        other.m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
     return *this;
 }
@@ -159,7 +155,6 @@ std::expected<void, HdrColorBufferError> HdrColorBuffer::CreateInternal() noexce
         return std::unexpected(HdrColorBufferError::ImageViewCreationFailed);
     }
 
-    m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     return {};
 }
 
@@ -182,89 +177,6 @@ std::expected<void, HdrColorBufferError> HdrColorBuffer::Resize(uint32_t width, 
     return res;
 }
 
-void HdrColorBuffer::TransitionLayout(VkCommandBuffer cmd, VkImageLayout newLayout) noexcept {
-    if (m_currentLayout == newLayout) return;
-
-    VkImageMemoryBarrier2 barrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .pNext = nullptr,
-        .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
-        .srcAccessMask = VK_ACCESS_2_NONE,
-        .dstStageMask = VK_PIPELINE_STAGE_2_NONE,
-        .dstAccessMask = VK_ACCESS_2_NONE,
-        .oldLayout = m_currentLayout,
-        .newLayout = newLayout,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = m_image,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        }
-    };
-
-    // 1. Initial Acquire -> Storage Image Write (Compute Resolve Pass)
-    if (m_currentLayout == VK_IMAGE_LAYOUT_UNDEFINED && newLayout == VK_IMAGE_LAYOUT_GENERAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_NONE;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    }
-    // 2. Storage Write (Compute Resolve) -> Blit Source (vkCmdBlitImage to Swapchain) 👈 ADDED!
-    else if (m_currentLayout == VK_IMAGE_LAYOUT_GENERAL && newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-    }
-    // 3. Blit Source -> Storage Write (Next Frame Compute Resolve) 👈 ADDED!
-    else if (m_currentLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_GENERAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    }
-    // 4. Storage Image Write (Compute Resolve) -> Sampled Read (Tonemapper / Composite Pass)
-    else if (m_currentLayout == VK_IMAGE_LAYOUT_GENERAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-    }
-    // 5. Sampled Read (Tonemapper) -> Storage Image Write (Next Frame Compute Resolve)
-    else if (m_currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_GENERAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    }
-    // 6. Fallback for other transitions
-    else {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    }
-
-    VkDependencyInfo dependencyInfo{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .pNext = nullptr,
-        .dependencyFlags = 0,
-        .memoryBarrierCount = 0,
-        .pMemoryBarriers = nullptr,
-        .bufferMemoryBarrierCount = 0,
-        .pBufferMemoryBarriers = nullptr,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &barrier
-    };
-
-    vkCmdPipelineBarrier2(cmd, &dependencyInfo);
-    m_currentLayout = newLayout;
-}
-
 void HdrColorBuffer::Destroy() noexcept {
     if (!m_context) return;
 
@@ -281,8 +193,6 @@ void HdrColorBuffer::Destroy() noexcept {
         m_image = VK_NULL_HANDLE;
         m_allocation = VK_NULL_HANDLE;
     }
-
-    m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 } // End of namespace vpx::renderer

@@ -22,7 +22,6 @@ VisibilityBuffer::VisibilityBuffer(VisibilityBuffer&& other) noexcept
     , m_allocation(other.m_allocation)
     , m_imageView(other.m_imageView)
     , m_extent(other.m_extent)
-    , m_currentLayout(other.m_currentLayout)
     , m_debugName(std::move(other.m_debugName)) {
 
     other.m_context = nullptr;
@@ -30,7 +29,6 @@ VisibilityBuffer::VisibilityBuffer(VisibilityBuffer&& other) noexcept
     other.m_allocation = VK_NULL_HANDLE;
     other.m_imageView = VK_NULL_HANDLE;
     other.m_extent = { 0, 0 };
-    other.m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 VisibilityBuffer& VisibilityBuffer::operator=(VisibilityBuffer&& other) noexcept {
@@ -42,7 +40,6 @@ VisibilityBuffer& VisibilityBuffer::operator=(VisibilityBuffer&& other) noexcept
         m_allocation = other.m_allocation;
         m_imageView = other.m_imageView;
         m_extent = other.m_extent;
-        m_currentLayout = other.m_currentLayout;
         m_debugName = std::move(other.m_debugName);
 
         other.m_context = nullptr;
@@ -50,7 +47,6 @@ VisibilityBuffer& VisibilityBuffer::operator=(VisibilityBuffer&& other) noexcept
         other.m_allocation = VK_NULL_HANDLE;
         other.m_imageView = VK_NULL_HANDLE;
         other.m_extent = { 0, 0 };
-        other.m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
     return *this;
 }
@@ -140,7 +136,6 @@ std::expected<void, VisibilityBufferError> VisibilityBuffer::CreateInternal() no
         return std::unexpected(VisibilityBufferError::ImageViewCreationFailed);
     }
 
-    m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     return {};
 }
 
@@ -161,72 +156,6 @@ std::expected<void, VisibilityBufferError> VisibilityBuffer::Resize(uint32_t wid
         VPX_LOG_INFO(Render, "Resized Visibility Buffer to {}x{}", width, height);
     }
     return res;
-}
-
-void VisibilityBuffer::TransitionLayout(VkCommandBuffer cmd, VkImageLayout newLayout) noexcept {
-    if (m_currentLayout == newLayout) return;
-
-    VkImageMemoryBarrier2 barrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .pNext = nullptr,
-        .oldLayout = m_currentLayout,
-        .newLayout = newLayout,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = m_image,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        }
-    };
-
-    bool isCurrentReadOnly = (m_currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
-                              m_currentLayout == VK_IMAGE_LAYOUT_GENERAL);
-    bool isNewReadOnly = (newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
-                          newLayout == VK_IMAGE_LAYOUT_GENERAL);
-
-    constexpr VkAccessFlags2 k_ComputeReadAccess = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-
-    // 1. Initial Acquire / Clear -> Color Attachment Write (Rasterizer)
-    if (m_currentLayout == VK_IMAGE_LAYOUT_UNDEFINED && newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_NONE;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    }
-    // 2. Color Attachment Write (Rasterizer) -> Compute Shader Read (Resolve Pass)
-    else if (m_currentLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && isNewReadOnly) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.dstAccessMask = k_ComputeReadAccess;
-    }
-    // 3. Compute Shader Read (Resolve Pass) -> Color Attachment Write (Next Frame Rasterizer)
-    else if (isCurrentReadOnly && newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        barrier.srcAccessMask = k_ComputeReadAccess;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    }
-    // 4. Safe fallback for other transitions
-    else {
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    }
-
-    VkDependencyInfo dependencyInfo{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &barrier
-    };
-
-    vkCmdPipelineBarrier2(cmd, &dependencyInfo);
-    m_currentLayout = newLayout;
 }
 
 VkRenderingAttachmentInfo VisibilityBuffer::GetColorAttachmentInfo(
@@ -264,8 +193,6 @@ void VisibilityBuffer::Destroy() noexcept {
         m_image = VK_NULL_HANDLE;
         m_allocation = VK_NULL_HANDLE;
     }
-
-    m_currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 } // End of namespace vpx::renderer
