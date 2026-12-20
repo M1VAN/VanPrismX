@@ -2,6 +2,7 @@
 
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <array>
@@ -176,29 +177,29 @@ void ToneMapPass::Execute(VkCommandBuffer cmd, const ToneMapPassParams& params) 
     VPX_PROFILE_ZONE_COLOR("ToneMapPass::Execute", ::vpx::profile_color::Renderer);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Tone Mapping (Mesh Shader)");
 
-    // Transition HDR scene buffer: GENERAL -> SHADER_READ_ONLY_OPTIMAL
-    params.srcHdrColor.TransitionLayout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    // Barrier: swapchain image, UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL (chains from imageAvailableSemaphore wait at COLOR_ATTACHMENT_OUTPUT_BIT)
-    VkImageMemoryBarrier2 toColor{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .srcAccessMask = VK_ACCESS_2_NONE,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = params.dstSwapchainImage,
-        .subresourceRange = VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-    };
-    VkDependencyInfo preDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &toColor
-    };
-    vkCmdPipelineBarrier2(cmd, &preDep);
+    // Batch HDR color (GENERAL -> SHADER_READ_ONLY_OPTIMAL) and swapchain image
+    // (UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL) into a single Sync2 barrier.
+    const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
+        rhi::MakeImageBarrier(
+            params.srcHdrColor.GetImage(),
+            VK_IMAGE_LAYOUT_GENERAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+        ),
+        rhi::MakeImageBarrier(
+            params.dstSwapchainImage,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+        )
+    }};
+    rhi::CmdImageBarriers(cmd, preBarriers);
 
     VkRenderingAttachmentInfo colorAttachment{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,

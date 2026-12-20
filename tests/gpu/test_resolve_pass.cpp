@@ -14,6 +14,7 @@
 #include "rhi/pipeline/bindless_heap.h"
 #include "rhi/resources/buffer.h"
 #include "rhi/resources/image.h"
+#include "rhi/vulkan/barriers.h"
 
 #include <gtest/gtest.h>
 #include <glm/glm.hpp>
@@ -174,55 +175,42 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
     });
     ASSERT_TRUE(resolvePassRes.has_value());
 
+    bool depthInitialized = false;
     auto runResolveMode = [&](uint32_t mode) -> std::vector<glm::vec4> {
         frame.debugMode = mode;
         frameBuf->Upload(&frame, sizeof(frame));
         const bool ok = GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
-            if (visBuf.GetCurrentLayout() == VK_IMAGE_LAYOUT_UNDEFINED) {
-                visBuf.TransitionLayout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-                const VkImageMemoryBarrier2 depthBarrier{
-                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                    .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                    .srcAccessMask = 0u,
-                    .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
-                    .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                    .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                    .image = depthRes.value()->GetHandle(),
-                    .subresourceRange = {
-                        .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                        .baseMipLevel = 0u,
-                        .levelCount = 1u,
-                        .baseArrayLayer = 0u,
-                        .layerCount = 1u
-                    }
-                };
-                const VkDependencyInfo dep{
-                    .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                    .imageMemoryBarrierCount = 1u,
-                    .pImageMemoryBarriers = &depthBarrier
-                };
-                vkCmdPipelineBarrier2(cmd, &dep);
-                visPassRes.value()->Execute(cmd, vpx::renderer::VisibilityPassParams{
-                    .visibilityBuffer = visBuf,
-                    .depthImage = depthRes.value()->GetHandle(),
-                    .depthImageView = depthRes.value()->GetView(),
-                    .screenExtent = VkExtent2D{ k_Size, k_Size },
-                    .bindlessDescriptorSet = heap.GetDescriptorSet(),
-                    .pushConstants = {
-                        .frameUniformsAddr = frameBuf->GetDeviceAddress(),
-                        .meshletOffset = 0u,
-                        .meshletCount = 1u,
-                        .cullingFlags = 0u
-                    },
-                    .opaqueMeshletCount = 1u,
-                    .maskMeshletCount = 0u,
-                    .indirectBuffer = indBuf->GetHandle(),
-                    .countBuffer = cntBuf->GetHandle()
-                });
+            if (!depthInitialized) {
+                vpx::rhi::CmdImageBarrier(
+                    cmd,
+                    depthRes.value()->GetHandle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                    VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    { .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .baseMipLevel = 0u, .levelCount = 1u, .baseArrayLayer = 0u, .layerCount = 1u }
+                );
+                depthInitialized = true;
             }
+            visPassRes.value()->Execute(cmd, vpx::renderer::VisibilityPassParams{
+                .visibilityBuffer = visBuf,
+                .depthImage = depthRes.value()->GetHandle(),
+                .depthImageView = depthRes.value()->GetView(),
+                .screenExtent = VkExtent2D{ k_Size, k_Size },
+                .bindlessDescriptorSet = heap.GetDescriptorSet(),
+                .pushConstants = {
+                    .frameUniformsAddr = frameBuf->GetDeviceAddress(),
+                    .meshletOffset = 0u,
+                    .meshletCount = 1u,
+                    .cullingFlags = 0u
+                },
+                .opaqueMeshletCount = 1u,
+                .maskMeshletCount = 0u,
+                .indirectBuffer = indBuf->GetHandle(),
+                .countBuffer = cntBuf->GetHandle()
+            });
             resolvePassRes.value()->Execute(cmd, vpx::renderer::ResolvePassParams{
                 .visibilityBuffer = visBuf,
                 .hdrColorBuffer = hdrBuf,
@@ -235,7 +223,7 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
 
         const std::vector<uint8_t> bytes = GpuTestHarness::ReadbackImage(
             hdrBuf.GetImage(),
-            hdrBuf.GetCurrentLayout(),
+            VK_IMAGE_LAYOUT_GENERAL,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VkExtent2D{ k_Size, k_Size },
             /*bytesPerTexel=*/8u

@@ -184,7 +184,6 @@ TEST_F(GpuTest, SingleScreenAlignedTriangleWritesBitExactVisBufferIds) {
     auto& pass = *passRes.value();
 
     ASSERT_TRUE(GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
-        visBuf.TransitionLayout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const VkImageMemoryBarrier2 depthBarrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
             .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
@@ -237,7 +236,7 @@ TEST_F(GpuTest, SingleScreenAlignedTriangleWritesBitExactVisBufferIds) {
 
     const std::vector<uint8_t> visBytes = GpuTestHarness::ReadbackImage(
         visBuf.GetImage(),
-        visBuf.GetCurrentLayout(),
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_ASPECT_COLOR_BIT,
         VkExtent2D{ k_Size, k_Size },
         /*bytesPerTexel=*/8u

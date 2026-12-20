@@ -1,6 +1,7 @@
 #include "renderer/passes/visibility_pass.h"
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <utility>
@@ -145,7 +146,17 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         vkCmdPipelineBarrier2(cmd, &depthInfo);
     }
 
-    params.visibilityBuffer.TransitionLayout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    // UNDEFINED discard with execution dependency from prior frame's ResolvePass compute read
+    rhi::CmdImageBarrier(
+        cmd,
+        params.visibilityBuffer.GetImage(),
+        VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+    );
 
     VkRenderingAttachmentInfo visAttachment = params.visibilityBuffer.GetColorAttachmentInfo(
         VK_ATTACHMENT_LOAD_OP_CLEAR,
