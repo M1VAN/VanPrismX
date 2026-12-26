@@ -202,7 +202,10 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
 
     ResolvePushConstants pushConstants{
         .frameUniformsAddr = params.frameUniformsAddress,
-        .screenExtent = { params.screenExtent.width, params.screenExtent.height }
+        .screenExtent = { params.screenExtent.width, params.screenExtent.height },
+        .hizTexIdx = params.hizTexIdx,
+        .hizMipPreview = params.hizMipPreview,
+        .hizExtent = { params.hizExtent.width, params.hizExtent.height }
     };
 
     vkCmdPushConstants(

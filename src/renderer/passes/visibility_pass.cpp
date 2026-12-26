@@ -4,6 +4,7 @@
 #include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/vk_check.h"
 
+#include <array>
 #include <utility>
 
 namespace vpx::renderer {
@@ -115,40 +116,9 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
     VPX_PROFILE_ZONE_COLOR("VisibilityPass::Execute", ::vpx::profile_color::GpuMesh);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Rasterization");
 
-    if (params.depthImage != VK_NULL_HANDLE) {
-        // Barrier: depth buffer, UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL, prepare for Reverse-Z depth clear & test
-        VkImageMemoryBarrier2 depthBarrier{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .pNext = nullptr,
-            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-            .srcAccessMask = 0,
-            .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = params.depthImage,
-            .subresourceRange = {
-                .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                .baseMipLevel = 0,
-                .levelCount = 1,
-                .baseArrayLayer = 0,
-                .layerCount = 1
-            }
-        };
-
-        VkDependencyInfo depthInfo{
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .imageMemoryBarrierCount = 1,
-            .pImageMemoryBarriers = &depthBarrier
-        };
-        vkCmdPipelineBarrier2(cmd, &depthInfo);
-    }
-
-    // UNDEFINED discard with execution dependency from prior frame's ResolvePass compute read
-    rhi::CmdImageBarrier(
-        cmd,
+    // UNDEFINED discard with execution dependency from prior frame's ResolvePass / HiZPass compute reads
+    // (and prior depth attachment write in case HiZPass did not run).
+    const VkImageMemoryBarrier2 visBarrier = rhi::MakeImageBarrier(
         params.visibilityBuffer.GetImage(),
         VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -157,6 +127,34 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
     );
+
+    if (params.depthImage != VK_NULL_HANDLE) {
+        const VkImageSubresourceRange depthRange{
+            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1
+        };
+        const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
+            rhi::MakeImageBarrier(
+                params.depthImage,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                depthRange
+            ),
+            visBarrier
+        }};
+        rhi::CmdImageBarriers(cmd, preBarriers);
+    } else {
+        rhi::CmdImageBarriers(cmd, { &visBarrier, 1u });
+    }
 
     VkRenderingAttachmentInfo visAttachment = params.visibilityBuffer.GetColorAttachmentInfo(
         VK_ATTACHMENT_LOAD_OP_CLEAR,

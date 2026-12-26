@@ -114,6 +114,7 @@ add_library(vpx_renderer STATIC
     renderer/passes/resolve_pass.cpp
     renderer/passes/dfg_lut_generator.cpp
     renderer/passes/visibility_pass.cpp
+    renderer/passes/hiz_pass.cpp
     renderer/passes/tonemap_pass.cpp
     renderer/passes/ui_pass.cpp
 )

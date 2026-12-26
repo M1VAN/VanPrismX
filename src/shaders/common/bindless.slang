@@ -5,6 +5,7 @@ public static const uint k_SamplerLinearClampAniso16  = 1u;
 public static const uint k_SamplerLinearMirrorAniso16 = 2u;
 public static const uint k_SamplerNearestRepeat       = 3u;
 public static const uint k_SamplerLinearClampNoMips   = 4u;
+public static const uint k_SamplerMinReductionClamp   = 5u;
 
 public static const uint k_FallbackWhiteSrgb   = 0u;
 public static const uint k_FallbackNormalUnorm = 1u;

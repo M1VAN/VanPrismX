@@ -17,7 +17,9 @@
 #include "renderer/passes/dfg_lut_generator.h"
 #include "renderer/targets/visibility_buffer.h"
 #include "renderer/targets/hdr_color_buffer.h"
+#include "renderer/targets/hiz_pyramid.h"
 #include "renderer/passes/visibility_pass.h"
+#include "renderer/passes/hiz_pass.h"
 #include "renderer/passes/tonemap_pass.h"
 #include "renderer/passes/ui_pass.h"
 
@@ -150,6 +152,7 @@ private:
     std::unique_ptr<rhi::BindlessHeap> m_bindlessHeap;
     std::unique_ptr<rhi::Buffer> m_frameUniformsBuffer;
     std::unique_ptr<VisibilityPass> m_visibilityPass;
+    std::unique_ptr<HiZPass> m_hizPass;
     std::unique_ptr<ResolvePass> m_resolvePass;
     std::unique_ptr<ToneMapPass> m_toneMapPass;
     std::unique_ptr<UiPass> m_uiPass;
@@ -171,9 +174,11 @@ private:
     // Render Targets
     std::unique_ptr<VisibilityBuffer> m_visibilityBuffer;
     std::unique_ptr<HdrColorBuffer> m_hdrSceneColor;
-    uint32_t m_debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace
+    std::unique_ptr<HiZPyramid> m_hizPyramid;
+    uint32_t m_debugMode = 0;   // 0..8 existing, 9: Hi-Z Mip Preview
     uint32_t m_toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float m_exposureEV = 0.0f;
+    int32_t m_hizMipPreview = -1;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;
