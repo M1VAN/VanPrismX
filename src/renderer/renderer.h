@@ -137,8 +137,16 @@ private:
         uint32_t frameIndex,
         uint32_t imageIndex,
         const MeshletPushConstants& pushConstants,
-        VkDeviceAddress frameUniformsAddr
+        VkDeviceAddress frameUniformsAddr,
+        uint32_t cullingFlags,
+        bool runCulling,
+        bool runTwoPhase,
+        bool buildEndOfFrameHiZ
     ) noexcept;
+
+    void InvalidateHiZHistory() noexcept {
+        m_historyValid = false;
+    }
 
     Camera m_camera;
 
@@ -179,6 +187,16 @@ private:
     uint32_t m_toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float m_exposureEV = 0.0f;
     int32_t m_hizMipPreview = -1;
+
+    // Two-Phase Hi-Z Occlusion Culling & Previous-Frame History (Variant B)
+    glm::mat4 m_prevView{ 1.0f };
+    glm::mat4 m_prevViewProj{ 1.0f };
+    glm::vec4 m_prevProjParams{ 0.0f };
+    bool m_historyValid = false;
+    bool m_enableHiZ = true;
+    bool m_enableTwoPhase = true;
+    bool m_hasValidCullData = false;
+    bool m_frozenHadPhase2 = false;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } }; // Default #1a1a24
     bool m_resized = false;

@@ -33,6 +33,11 @@ struct alignas(8) MeshletPushConstants {
 };
 static_assert(sizeof(MeshletPushConstants) == 32, "MeshletPushConstants must be 32 bytes");
 
+enum class VisibilityPassPhase : uint8_t {
+    Phase1Clear,
+    Phase2Load
+};
+
 struct VisibilityPassParams {
     VisibilityBuffer& visibilityBuffer;
     VkImage depthImage = VK_NULL_HANDLE;
@@ -49,6 +54,8 @@ struct VisibilityPassParams {
     VkDeviceSize opaqueIndirectOffset = 0;
     VkDeviceSize maskIndirectOffset = sizeof(VkDrawMeshTasksIndirectCommandEXT);
     uint32_t stride = sizeof(VkDrawMeshTasksIndirectCommandEXT);
+    VisibilityPassPhase phase = VisibilityPassPhase::Phase1Clear;
+    bool depthWasReadByCompute = true; // Phase2Load only: true after Mid-Frame HiZPass, false if skipped (freezeView)
 };
 
 struct VisibilityPassCreateInfo {

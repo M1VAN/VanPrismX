@@ -74,6 +74,14 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_toneMapMode(other.m_toneMapMode)
     , m_exposureEV(other.m_exposureEV)
     , m_hizMipPreview(other.m_hizMipPreview)
+    , m_prevView(other.m_prevView)
+    , m_prevViewProj(other.m_prevViewProj)
+    , m_prevProjParams(other.m_prevProjParams)
+    , m_historyValid(std::exchange(other.m_historyValid, false))
+    , m_enableHiZ(other.m_enableHiZ)
+    , m_enableTwoPhase(other.m_enableTwoPhase)
+    , m_hasValidCullData(std::exchange(other.m_hasValidCullData, false))
+    , m_frozenHadPhase2(std::exchange(other.m_frozenHadPhase2, false))
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized)
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -123,6 +131,14 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_toneMapMode = other.m_toneMapMode;
         m_exposureEV = other.m_exposureEV;
         m_hizMipPreview = other.m_hizMipPreview;
+        m_prevView = other.m_prevView;
+        m_prevViewProj = other.m_prevViewProj;
+        m_prevProjParams = other.m_prevProjParams;
+        m_historyValid = std::exchange(other.m_historyValid, false);
+        m_enableHiZ = other.m_enableHiZ;
+        m_enableTwoPhase = other.m_enableTwoPhase;
+        m_hasValidCullData = std::exchange(other.m_hasValidCullData, false);
+        m_frozenHadPhase2 = std::exchange(other.m_frozenHadPhase2, false);
 
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
@@ -200,6 +216,9 @@ void Renderer::Shutdown() noexcept {
     m_context.reset();
     m_asyncState.reset();
     m_resized = false;
+    m_historyValid = false;
+    m_hasValidCullData = false;
+    m_frozenHadPhase2 = false;
     m_totalTime = 0.0f;
     m_frameTimeMs = 0.0f;
     m_fps = 0.0f;
@@ -476,6 +495,11 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         initCmd
     );
 
+    // Site 1: Initial history state is invalid until Frame 0 populates HiZPyramid.
+    InvalidateHiZHistory();
+    m_hasValidCullData = false;
+    m_frozenHadPhase2 = false;
+
     VPX_LOG_INFO(Render, "Renderer initialized successfully");
     return {};
 }
@@ -548,10 +572,19 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
                 readySwap->imageReceipt.imagesNeedingCommit.end()
             );
             m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
+            // Site 3: New scene geometry invalidates previous-frame Hi-Z & frozen cull state.
+            InvalidateHiZHistory();
+            m_hasValidCullData = false;
+            m_frozenHadPhase2 = false;
+            if (m_culler) {
+                m_culler->GetSettings().freezeView = false;
+            }
         }
     }
 
-    (void)m_culler->ReadbackTelemetry(currentFrameIndex);
+    if (!m_culler->GetSettings().freezeView || !m_hasValidCullData) {
+        (void)m_culler->ReadbackTelemetry(currentFrameIndex);
+    }
 
     float deltaTime = m_frameTimeMs * 0.001f;
     UpdateCameraAndUi(deltaTime);
@@ -587,7 +620,17 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_pendingAcquireImages.clear();
     }
 
-    // 3. Upload FrameUniforms BDA Ring Slot & run Phase 1 Compute Cull
+    // 3. Upload FrameUniforms BDA Ring Slot & determine Two-Phase Hi-Z execution mode
+    const bool freezeView = m_culler->GetSettings().freezeView;
+    const bool runCulling = !(freezeView && m_hasValidCullData);
+    const bool hizAvailable = (m_hizPass != nullptr && m_hizPyramid != nullptr &&
+                               m_hizPyramid->GetBindlessHandle().IsValid());
+    const bool useHiZ = m_enableHiZ && hizAvailable;
+    const bool runTwoPhase = runCulling
+        ? (useHiZ && m_enableTwoPhase && m_historyValid)
+        : m_frozenHadPhase2;
+    const bool buildEndOfFrameHiZ = runCulling && useHiZ;
+
     const glm::mat4 model = glm::mat4(1.0f);
     const glm::mat4& view = m_camera.GetViewMatrix();
     const glm::mat4& proj = m_camera.GetProjectionMatrix();
@@ -598,9 +641,20 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_camera.GetNearPlane(),
         m_camera.GetFarPlane()
     );
-    const glm::uvec4 hizParams = m_hizPyramid
+    const glm::uvec4 hizParams = hizAvailable
         ? glm::uvec4(m_hizPyramid->GetWidth(), m_hizPyramid->GetHeight(), m_hizPyramid->GetMipCount(), m_hizPyramid->GetBindlessIndex())
         : glm::uvec4(0u);
+
+    uint32_t hizFlags = 0u;
+    if (useHiZ) {
+        hizFlags |= k_HiZFlagEnableHiZ;
+        if (m_enableTwoPhase) {
+            hizFlags |= k_HiZFlagEnableTwoPhase;
+        }
+        if (m_historyValid) {
+            hizFlags |= k_HiZFlagHistoryValid;
+        }
+    }
 
     const uint32_t cullingFlags = m_culler->UpdateCullingParams(currentFrameIndex, m_camera);
 
@@ -631,15 +685,15 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .maskMeshletCount = m_model->GetMaskMeshletCount(),
         .time = m_totalTime,
         .view = view,
-        .prevView = view,
-        .prevViewProj = mvp,
+        .prevView = m_historyValid ? m_prevView : view,
+        .prevViewProj = m_historyValid ? m_prevViewProj : mvp,
         .projParams = projParams,
-        .prevProjParams = projParams,
+        .prevProjParams = m_historyValid ? m_prevProjParams : projParams,
         .hizParams = hizParams,
         .visibleOpaqueIdsAddr = m_culler->GetVisibleOpaqueIdsAddress(),
         .visibleMaskIdsAddr = m_culler->GetVisibleMaskIdsAddress(),
         .phase2CandidatesAddr = m_culler->GetPhase2CandidateIdsAddress(),
-        .hizFlags = 0u // Hi-Z two-phase occlusion activates in Phase 2.3d
+        .hizFlags = hizFlags
     };
     m_frameUniformsBuffer->Upload(&frameUniforms, sizeof(GpuFrameUniforms), frameSlotOffset);
 
@@ -665,15 +719,17 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     };
     vkCmdPipelineBarrier2(cmd, &frameUboDep);
 
-    m_culler->RecordPhase1Cull(
-        cmd,
-        currentFrameIndex,
-        m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
-        frameUniformsAddr,
-        m_model->GetTotalMeshlets(),
-        cullingFlags,
-        m_tracyGpuCtx
-    );
+    if (runCulling) {
+        m_culler->RecordPhase1Cull(
+            cmd,
+            currentFrameIndex,
+            m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
+            frameUniformsAddr,
+            m_model->GetTotalMeshlets(),
+            cullingFlags,
+            m_tracyGpuCtx
+        );
+    }
 
     const MeshletPushConstants pushConstants{
         .frameUniformsAddr = frameUniformsAddr,
@@ -683,14 +739,34 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .isPhase2 = 0u
     };
 
-    // 4. Record Pipeline (Visibility -> Hi-Z -> Resolve -> ToneMap -> UI)
-    RecordRenderPasses(cmd, currentFrameIndex, imageIndex, pushConstants, frameUniformsAddr);
+    // 4. Record Two-Phase DAG (Phase 1 Vis -> Mid Hi-Z -> Phase 2 Cull/Vis -> End Hi-Z -> Resolve -> ToneMap -> UI)
+    RecordRenderPasses(
+        cmd,
+        currentFrameIndex,
+        imageIndex,
+        pushConstants,
+        frameUniformsAddr,
+        cullingFlags,
+        runCulling,
+        runTwoPhase,
+        buildEndOfFrameHiZ
+    );
 
     // 5. Submit Frame to Graphics Queue
     VkSemaphore renderFinishedSemaphore = m_swapchain->GetRenderFinishedSemaphore(imageIndex);
     if (m_frameManager->SubmitFrame(m_context->GetGraphicsQueue(), renderFinishedSemaphore) != VK_SUCCESS) {
         VPX_LOG_ERROR(Render, "Failed to submit frame to graphics queue");
         return std::unexpected(RendererError::SubmitFailed);
+    }
+
+    // Update previous-frame Hi-Z history & frozen-cut metadata once submission succeeds
+    if (runCulling) {
+        m_hasValidCullData = true;
+        m_frozenHadPhase2 = runTwoPhase;
+        m_prevView = view;
+        m_prevViewProj = mvp;
+        m_prevProjParams = projParams;
+        m_historyValid = buildEndOfFrameHiZ;
     }
 
     // 6. Present Frame to Swapchain Surface
@@ -832,6 +908,8 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
 
     if (camInfo.requestReset) {
         m_camera.LookAt(glm::vec3(0.0f, 1.5f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f));
+        // Site 4: Camera teleport/reset invalidates previous-frame Hi-Z reprojection.
+        InvalidateHiZHistory();
     }
 }
 
@@ -840,33 +918,86 @@ void Renderer::RecordRenderPasses(
     uint32_t frameIndex,
     uint32_t imageIndex,
     const MeshletPushConstants& pushConstants,
-    VkDeviceAddress frameUniformsAddr
+    VkDeviceAddress frameUniformsAddr,
+    uint32_t cullingFlags,
+    bool runCulling,
+    bool runTwoPhase,
+    bool buildEndOfFrameHiZ
 ) noexcept {
 
     const auto& swapchainImages = m_swapchain->GetImages();
     VkImage colorImage = swapchainImages[imageIndex].image;
     VkImageView colorView = swapchainImages[imageIndex].view;
     VkExtent2D extent = m_swapchain->GetExtent();
+    VkDescriptorSet bindlessSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE;
 
-    // 1. Visibility Pass (Opaque + Alpha-Mask)
+    // 1. Phase 1 Visibility Pass (LOAD_OP_CLEAR, Slots 0/1)
     m_visibilityPass->Execute(cmd, VisibilityPassParams{
         .visibilityBuffer = *m_visibilityBuffer,
         .depthImage = m_swapchain->GetDepthImage(),
         .depthImageView = m_swapchain->GetDepthImageView(),
         .screenExtent = extent,
-        .bindlessDescriptorSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
+        .bindlessDescriptorSet = bindlessSet,
         .pushConstants = pushConstants,
         .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
         .maskMeshletCount = m_model->GetMaskMeshletCount(),
         .gpuProfileCtx = m_tracyGpuCtx,
         .indirectBuffer = m_culler->GetIndirectCommandBuffer(),
         .opaqueIndirectOffset = MeshletCuller::GetIndirectOffset(0u),
-        .maskIndirectOffset = MeshletCuller::GetIndirectOffset(1u)
+        .maskIndirectOffset = MeshletCuller::GetIndirectOffset(1u),
+        .phase = VisibilityPassPhase::Phase1Clear
     });
-    m_culler->RecordTelemetryCopy(cmd, frameIndex);
 
-    // 1b. Hi-Z Pyramid Build (Reverse-Z MIN mip chain for inspection & upcoming Two-Phase culling)
-    if (m_hizPass && m_hizPyramid) {
+    // 1b. Two-Phase Occlusion Rescue: Mid-Frame Hi-Z -> Phase 2 Cull -> Phase 2 Visibility (LOAD_OP_LOAD, Slots 2/3)
+    if (runTwoPhase) {
+        if (runCulling && m_hizPass && m_hizPyramid) {
+            // B3a / B3b .. B4: Build Mid-Frame Hi-Z from Phase 1 Depth
+            m_hizPass->Execute(cmd, HiZPassParams{
+                .depthImage = m_swapchain->GetDepthImage(),
+                .depthImageView = m_swapchain->GetDepthImageView(),
+                .depthExtent = extent,
+                .hizPyramid = *m_hizPyramid,
+                .gpuProfileCtx = m_tracyGpuCtx,
+                .transitionDepthToReadOnly = true
+            });
+
+            // B4b -> Phase 2 Cull (vkCmdDispatchIndirect) -> B4f -> Finalize 2 -> B5c
+            m_culler->RecordPhase2Cull(
+                cmd,
+                frameIndex,
+                bindlessSet,
+                frameUniformsAddr,
+                cullingFlags,
+                m_tracyGpuCtx
+            );
+        }
+
+        // B5a / B5b -> Phase 2 Visibility Pass (LOAD_OP_LOAD preserves Phase 1 Depth & VisBuf)
+        m_visibilityPass->Execute(cmd, VisibilityPassParams{
+            .visibilityBuffer = *m_visibilityBuffer,
+            .depthImage = m_swapchain->GetDepthImage(),
+            .depthImageView = m_swapchain->GetDepthImageView(),
+            .screenExtent = extent,
+            .bindlessDescriptorSet = bindlessSet,
+            .pushConstants = pushConstants,
+            .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
+            .maskMeshletCount = m_model->GetMaskMeshletCount(),
+            .gpuProfileCtx = m_tracyGpuCtx,
+            .indirectBuffer = m_culler->GetIndirectCommandBuffer(),
+            .opaqueIndirectOffset = MeshletCuller::GetIndirectOffset(2u),
+            .maskIndirectOffset = MeshletCuller::GetIndirectOffset(3u),
+            .phase = VisibilityPassPhase::Phase2Load,
+            .depthWasReadByCompute = runCulling
+        });
+    }
+
+    if (runCulling) {
+        m_culler->RecordTelemetryCopy(cmd, frameIndex);
+    }
+
+    // 1c. End-of-Frame Hi-Z Pyramid Build (unconditional MVP; builds next frame's prevHiZ from final Depth)
+    if (buildEndOfFrameHiZ && m_hizPass && m_hizPyramid) {
+        // B6 / B6c .. B7: Transition final Depth -> DEPTH_READ_ONLY_OPTIMAL & rebuild HiZPyramid
         m_hizPass->Execute(cmd, HiZPassParams{
             .depthImage = m_swapchain->GetDepthImage(),
             .depthImageView = m_swapchain->GetDepthImageView(),
@@ -877,16 +1008,19 @@ void Renderer::RecordRenderPasses(
         });
     }
 
-    // 2. Resolve Pass (Set 0 = BindlessHeap, Set 1 = Push Descriptors)
+    // 2. Resolve Pass (B6b: VisBuf COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, Set 0 = BindlessHeap)
+    // Only expose hizTexIdx to debug mip preview when HiZPyramid is actually in SHADER_READ_ONLY_OPTIMAL
+    // (avoids sampling UNDEFINED layout after resize-while-frozen or when Hi-Z is disabled).
+    const bool hizReadyForPreview = (m_hizPyramid != nullptr) && (m_historyValid || buildEndOfFrameHiZ);
     m_resolvePass->Execute(cmd, ResolvePassParams{
         .visibilityBuffer = *m_visibilityBuffer,
         .hdrColorBuffer = *m_hdrSceneColor,
-        .bindlessDescriptorSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
+        .bindlessDescriptorSet = bindlessSet,
         .frameUniformsAddress = frameUniformsAddr,
         .screenExtent = extent,
-        .hizTexIdx = m_hizPyramid ? m_hizPyramid->GetBindlessIndex() : 0u,
+        .hizTexIdx = hizReadyForPreview ? m_hizPyramid->GetBindlessIndex() : 0u,
         .hizMipPreview = m_hizMipPreview,
-        .hizExtent = m_hizPyramid ? m_hizPyramid->GetExtent() : VkExtent2D{ 0, 0 },
+        .hizExtent = hizReadyForPreview ? m_hizPyramid->GetExtent() : VkExtent2D{ 0, 0 },
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
@@ -942,6 +1076,9 @@ void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
             m_hizMipPreview = static_cast<int32_t>(m_hizPyramid->GetMipCount()) - 1;
         }
     }
+
+    // Site 2: Swapchain/depth/HiZPyramid resize invalidates previous-frame Hi-Z history.
+    InvalidateHiZHistory();
 
     m_camera.SetAspect(static_cast<float>(newExtent.width) / static_cast<float>(newExtent.height));
     m_resized = false;
