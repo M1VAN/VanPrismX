@@ -9,6 +9,9 @@
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
+
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 namespace vpx::ui {
@@ -271,7 +274,8 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
                 "Mip-LOD Heatmap",
                 "Tangent Frame",
                 "White Furnace",
-                "Hi-Z Mip Preview"
+                "Hi-Z Mip Preview",
+                "Hi-Z Two-Phase (Green=P1, Magenta=P2)"
             };
             int currentDebug = static_cast<int>(renderInfo->debugMode);
             if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
@@ -304,27 +308,48 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
 
         // GPU Meshlet Culling Section
         if (cullingInfo) {
-        ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "GPU Meshlet Culling");
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "GPU Meshlet Culling");
 
-        uint32_t total = cullingInfo->totalMeshlets;
-        uint32_t visible = cullingInfo->visibleMeshlets;
-        uint32_t culled = (total >= visible) ? (total - visible) : 0;
-        float cullPercent = (total > 0) ? (static_cast<float>(culled) / static_cast<float>(total) * 100.0f) : 0.0f;
-        float visibleRatio = (total > 0) ? (static_cast<float>(visible) / static_cast<float>(total)) : 0.0f;
+            const uint32_t total = cullingInfo->totalMeshlets;
+            const uint32_t visible = cullingInfo->visibleMeshlets;
+            const uint32_t culled = (total >= visible) ? (total - visible) : 0u;
+            const float cullPercent = (total > 0u)
+                ? (static_cast<float>(culled) / static_cast<float>(total) * 100.0f)
+                : 0.0f;
+            const float visibleRatio = (total > 0u)
+                ? std::clamp(static_cast<float>(visible) / static_cast<float>(total), 0.0f, 1.0f)
+                : 0.0f;
 
-        ImGui::Text("Total Meshlets:    %u", total);
-        ImGui::Text("Passed (Rendered): %u", visible);
-        ImGui::Text("Culled:            %u (%.1f%%)", culled, cullPercent);
+            ImGui::Text("Total Meshlets:    %u", total);
+            ImGui::Text("Frustum Culled:    %u", cullingInfo->frustumCulled);
+            ImGui::Text("Cone Culled:       %u", cullingInfo->coneCulled);
+            ImGui::Text("Phase 1 Occluded:  %u", cullingInfo->phase1Occluded);
+            ImGui::Text("Phase 1 Visible:   %u", cullingInfo->phase1Visible);
+            ImGui::Text("Phase 2 Rescued:   %u", cullingInfo->phase2Rescued);
+            ImGui::Text("Final Visible:     %u (%.1f%% culled)", visible, cullPercent);
+            if (cullingInfo->hizWidth > 0u && cullingInfo->hizHeight > 0u) {
+                ImGui::Text("Hi-Z Pyramid:      %ux%u (%u mips, hist: %s)",
+                            cullingInfo->hizWidth, cullingInfo->hizHeight, cullingInfo->hizMipCount,
+                            cullingInfo->historyValid ? "ON" : "OFF");
+            }
 
-        char overlay[32];
-        snprintf(overlay, sizeof(overlay), "%.1f%% visible", visibleRatio * 100.0f);
-        ImGui::ProgressBar(visibleRatio, ImVec2(-1.0f, 0.0f), overlay);
+            char overlay[32];
+            std::snprintf(overlay, sizeof(overlay), "%.1f%% visible", visibleRatio * 100.0f);
+            ImGui::ProgressBar(visibleRatio, ImVec2(-1.0f, 0.0f), overlay);
 
-        ImGui::Spacing();
-        ImGui::Checkbox("Enable Frustum Culling", &cullingInfo->enableFrustum);
-        ImGui::Checkbox("Enable Cone Backface Culling", &cullingInfo->enableCone);
-        ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo->freezeCullingView);
+            ImGui::Spacing();
+            ImGui::Checkbox("Enable Frustum Culling", &cullingInfo->enableFrustum);
+            ImGui::Checkbox("Enable Cone Backface Culling", &cullingInfo->enableCone);
+            ImGui::Checkbox("Enable Hi-Z Occlusion", &cullingInfo->enableHiZ);
+            if (!cullingInfo->enableHiZ) {
+                ImGui::BeginDisabled();
+                ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo->enableTwoPhase);
+                ImGui::EndDisabled();
+            } else {
+                ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo->enableTwoPhase);
+            }
+            ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo->freezeCullingView);
         }
 
 

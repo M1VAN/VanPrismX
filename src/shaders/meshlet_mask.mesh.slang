@@ -52,6 +52,8 @@ void main(
     uint* meshletVertices = (uint*)frame->meshletVerticesAddr;
     uint* triWords = (uint*)frame->meshletTrianglesAddr;
 
+    uint packedMeshletID = meshletID | ((pushConstants.isPhase2 & 1u) << 31u);
+
     [unroll]
     for (uint vIter = 0u; vIter < 2u; ++vIter) {
         uint vIdx = threadID + (vIter * 32u);
@@ -60,7 +62,7 @@ void main(
             float3 pos = globalPositions[globalIndex].position;
             vertices[vIdx].position = mul(frame->viewProj, float4(pos, 1.0));
             vertices[vIdx].uv = globalAttributes[globalIndex].uv;
-            vertices[vIdx].meshletID = meshletID;
+            vertices[vIdx].meshletID = packedMeshletID;
             vertices[vIdx].materialIndex = materialIndex;
         }
     }

@@ -140,6 +140,7 @@ if(VPX_BUILD_TESTS)
     vpx_add_test_slang_shader("test_barycentrics.comp.slang" compute "test_barycentrics.comp.spv")
     vpx_add_test_slang_shader("test_pbr.comp.slang"          compute "test_pbr.comp.spv")
     vpx_add_test_slang_shader("test_tonemap.comp.slang"      compute "test_tonemap.comp.spv")
+    vpx_add_test_slang_shader("test_hiz.comp.slang"          compute "test_hiz.comp.spv")
 
     # Emit reflection JSON for ABI parity verification (zero extra runtime cost)
     set(VPX_ABI_REFLECT_JSON "${TEST_SHADER_BIN_DIR}/abi_reflect.reflect.json")
@@ -172,6 +173,7 @@ if(VPX_BUILD_TESTS)
             "${TEST_SHADER_BIN_DIR}/test_barycentrics.comp.spv"
             "${TEST_SHADER_BIN_DIR}/test_pbr.comp.spv"
             "${TEST_SHADER_BIN_DIR}/test_tonemap.comp.spv"
+            "${TEST_SHADER_BIN_DIR}/test_hiz.comp.spv"
             "${VPX_ABI_REFLECT_JSON}"
     )
 endif()

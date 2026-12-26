@@ -97,7 +97,14 @@ static_assert(offsetof(vpx::renderer::GpuCullingParams, frustumPlanes) == 0u);
 static_assert(offsetof(vpx::renderer::GpuCullingParams, cameraPos) == 96u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullingOutputs>);
-static_assert(sizeof(vpx::renderer::GpuCullingOutputs) == 4u);
+static_assert(sizeof(vpx::renderer::GpuCullingOutputs) == 64u);
+static_assert(alignof(vpx::renderer::GpuCullingOutputs) == 16u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, visibleMeshlets) == 0u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, frustumCulled) == 4u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, coneCulled) == 8u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, phase1Occluded) == 12u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, phase1Visible) == 16u);
+static_assert(offsetof(vpx::renderer::GpuCullingOutputs, phase2Rescued) == 20u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullCounters>);
 static_assert(sizeof(vpx::renderer::GpuCullCounters) == 32u);
@@ -150,6 +157,7 @@ TEST(AbiLayoutTest, GpuStructsMatchScalarLayout) {
     EXPECT_EQ(sizeof(vpx::renderer::Meshlet), 16u);
     EXPECT_EQ(sizeof(vpx::renderer::MeshletBounds), 32u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuCullCounters), 32u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuCullingOutputs), 64u);
     EXPECT_GE(vpx::renderer::k_FrameUniformsSlotStride, sizeof(vpx::renderer::GpuFrameUniforms));
 }
 

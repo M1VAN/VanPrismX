@@ -62,6 +62,18 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "_pad2": 28,
         },
     ),
+    "GpuCullingOutputs": (
+        64,
+        {
+            "visibleMeshlets": 0,
+            "frustumCulled": 4,
+            "coneCulled": 8,
+            "phase1Occluded": 12,
+            "phase1Visible": 16,
+            "phase2Rescued": 20,
+            "_pad": 24,
+        },
+    ),
     "MeshletPushConstants": (
         32,
         {

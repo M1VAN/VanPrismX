@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <format>
 #include <utility>
 
@@ -66,8 +67,8 @@ MeshletCuller::MeshletCuller(MeshletCuller&& other) noexcept
     , m_visibleMaskIdsBuffer(std::move(other.m_visibleMaskIdsBuffer))
     , m_phase2CandidateIdsBuffer(std::move(other.m_phase2CandidateIdsBuffer))
     , m_frozenCullingParams(other.m_frozenCullingParams)
+    , m_lastTelemetry(other.m_lastTelemetry)
     , m_settings(other.m_settings)
-    , m_lastVisibleMeshlets(other.m_lastVisibleMeshlets)
     , m_meshletCapacity(std::exchange(other.m_meshletCapacity, 0u))
     , m_debugName(std::move(other.m_debugName)) {}
 
@@ -88,7 +89,7 @@ MeshletCuller& MeshletCuller::operator=(MeshletCuller&& other) noexcept {
         m_phase2CandidateIdsBuffer = std::move(other.m_phase2CandidateIdsBuffer);
         m_frozenCullingParams = other.m_frozenCullingParams;
         m_settings = other.m_settings;
-        m_lastVisibleMeshlets = other.m_lastVisibleMeshlets;
+        m_lastTelemetry = other.m_lastTelemetry;
         m_meshletCapacity = std::exchange(other.m_meshletCapacity, 0u);
         m_debugName = std::move(other.m_debugName);
     }
@@ -214,6 +215,10 @@ std::expected<void, MeshletCullerError> MeshletCuller::AllocateStaticBuffers(con
     });
     if (!rbRes.has_value()) return std::unexpected(MeshletCullerError::BufferAllocationFailed);
     m_cullingReadbackBuffer = std::move(rbRes.value());
+    // Zero-initialize host readback slots so frames 0..1 never read indeterminate bytes before first DMA copy.
+    if (void* mapped = m_cullingReadbackBuffer->GetMappedData()) {
+        std::memset(mapped, 0, rhi::k_MaxFramesInFlight * k_SlotAlignment);
+    }
 
     auto cntRes = rhi::Buffer::Create({
         .context = &context,
@@ -296,6 +301,12 @@ MeshletCuller::AllocateIdBuffers(const rhi::Context& context, uint32_t capacity)
 }
 
 std::expected<void, MeshletCullerError> MeshletCuller::EnsureCapacity(uint32_t totalMeshlets) noexcept {
+    // Bit 31 of visData.x encodes the Phase 2 debug tag (0xFFFFFFFF is sky sentinel).
+    constexpr uint32_t k_MaxTaggedMeshlets = 0x7FFFFFFFu;
+    if (totalMeshlets >= k_MaxTaggedMeshlets) {
+        VPX_LOG_ERROR(Render, "MeshletCuller::EnsureCapacity: totalMeshlets {} exceeds 31-bit tagged limit", totalMeshlets);
+        return std::unexpected(MeshletCullerError::BufferAllocationFailed);
+    }
     if (totalMeshlets <= m_meshletCapacity) {
         return {};
     }
@@ -317,9 +328,9 @@ std::expected<void, MeshletCullerError> MeshletCuller::EnsureCapacity(uint32_t t
     return res;
 }
 
-uint32_t MeshletCuller::ReadbackTelemetry(uint32_t frameIndex) noexcept {
+const GpuCullingOutputs& MeshletCuller::ReadbackTelemetry(uint32_t frameIndex) noexcept {
     if (!m_cullingReadbackBuffer) {
-        return 0;
+        return m_lastTelemetry;
     }
 
     const size_t slotOffset = frameIndex * k_SlotAlignment;
@@ -327,11 +338,10 @@ uint32_t MeshletCuller::ReadbackTelemetry(uint32_t frameIndex) noexcept {
 
     const auto* basePtr = static_cast<const std::byte*>(m_cullingReadbackBuffer->GetMappedData());
     if (basePtr) {
-        const void* slotPtr = basePtr + slotOffset;
-        const auto* output = static_cast<const GpuCullingOutputs*>(slotPtr);
-        m_lastVisibleMeshlets = output->visibleMeshlets;
+        std::memcpy(&m_lastTelemetry, basePtr + slotOffset, sizeof(GpuCullingOutputs));
+        m_lastTelemetry.visibleMeshlets = m_lastTelemetry.phase1Visible + m_lastTelemetry.phase2Rescued;
     }
-    return m_lastVisibleMeshlets;
+    return m_lastTelemetry;
 }
 
 uint32_t MeshletCuller::UpdateCullingParams(uint32_t frameIndex, const Camera& camera) noexcept {

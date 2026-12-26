@@ -6,6 +6,7 @@ ConstantBuffer<GpuFrameUniforms> g_frame;
 ConstantBuffer<GpuMaterial> g_material;
 ConstantBuffer<Meshlet> g_meshlet;
 ConstantBuffer<GpuCullCounters> g_cullCounters;
+ConstantBuffer<GpuCullingOutputs> g_cullOutputs;
 ConstantBuffer<MeshletPushConstants> g_meshletPush;
 
 [shader("compute")]
@@ -15,5 +16,6 @@ void main() {
     let _m = g_material.flags;
     let _ml = g_meshlet.flags;
     let _cc = g_cullCounters.phase1VisibleOpaque;
+    let _co = g_cullOutputs.phase2Rescued;
     let _mp = g_meshletPush.counterSlot;
 }
