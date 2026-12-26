@@ -10,6 +10,76 @@
 
 namespace vpx::renderer {
 
+namespace {
+
+void RecordVisibilityPreBarriers(VkCommandBuffer cmd, const VisibilityPassParams& params, bool isPhase2) noexcept {
+    const VkImageMemoryBarrier2 visBarrier = isPhase2
+        // B5b: Phase 2 LOAD_OP_LOAD same-layout WRITE -> READ|WRITE barrier on VisibilityBuffer
+        ? rhi::MakeImageBarrier(
+              params.visibilityBuffer.GetImage(),
+              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+              VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+          )
+        // B2b: Phase 1 UNDEFINED discard with execution dep from prior frame's ResolvePass compute read
+        : rhi::MakeImageBarrier(
+              params.visibilityBuffer.GetImage(),
+              VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+              VK_ACCESS_2_NONE,
+              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+          );
+
+    if (params.depthImage == VK_NULL_HANDLE) {
+        rhi::CmdImageBarriers(cmd, { &visBarrier, 1u });
+        return;
+    }
+
+    const VkImageSubresourceRange depthRange{
+        .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+        .baseMipLevel = 0u,
+        .levelCount = 1u,
+        .baseArrayLayer = 0u,
+        .layerCount = 1u
+    };
+
+    const VkImageLayout oldDepthLayout = !isPhase2
+        ? VK_IMAGE_LAYOUT_UNDEFINED
+        : (params.depthWasReadByCompute
+            ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+            : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+
+    const VkPipelineStageFlags2 srcDepthStages = (!isPhase2 || params.depthWasReadByCompute)
+        ? (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+           VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+           VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
+        : (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+           VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
+
+    // B2a (Phase 1) / B5a (Phase 2): Depth attachment pre-barrier batched with VisibilityBuffer
+    const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
+        rhi::MakeImageBarrier(
+            params.depthImage,
+            oldDepthLayout,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            srcDepthStages,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            depthRange
+        ),
+        visBarrier
+    }};
+    rhi::CmdImageBarriers(cmd, preBarriers);
+}
+
+} // namespace
+
 std::string_view VisibilityPassErrorToString(VisibilityPassError error) noexcept {
     switch (error) {
         case VisibilityPassError::PipelineCreationFailed: return "VisibilityPass mesh pipeline creation failed";
@@ -116,51 +186,17 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         return;
     }
 
+    const bool isPhase2 = (params.phase == VisibilityPassPhase::Phase2Load);
+
     VPX_PROFILE_ZONE_COLOR("VisibilityPass::Execute", ::vpx::profile_color::GpuMesh);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Rasterization");
 
-    // UNDEFINED discard with execution dependency from prior frame's ResolvePass / HiZPass compute reads
-    // (and prior depth attachment write in case HiZPass did not run).
-    const VkImageMemoryBarrier2 visBarrier = rhi::MakeImageBarrier(
-        params.visibilityBuffer.GetImage(),
-        VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_NONE,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-    );
+    RecordVisibilityPreBarriers(cmd, params, isPhase2);
 
-    if (params.depthImage != VK_NULL_HANDLE) {
-        const VkImageSubresourceRange depthRange{
-            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        };
-        const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
-            rhi::MakeImageBarrier(
-                params.depthImage,
-                VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                depthRange
-            ),
-            visBarrier
-        }};
-        rhi::CmdImageBarriers(cmd, preBarriers);
-    } else {
-        rhi::CmdImageBarriers(cmd, { &visBarrier, 1u });
-    }
+    const VkAttachmentLoadOp loadOp = isPhase2 ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
 
     VkRenderingAttachmentInfo visAttachment = params.visibilityBuffer.GetColorAttachmentInfo(
-        VK_ATTACHMENT_LOAD_OP_CLEAR,
+        loadOp,
         VK_ATTACHMENT_STORE_OP_STORE
     );
 
@@ -169,7 +205,7 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         .pNext = nullptr,
         .imageView = params.depthImageView,
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .loadOp = loadOp,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .clearValue = {
             .depthStencil = {
@@ -188,7 +224,7 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         .viewMask = 0,
         .colorAttachmentCount = 1,
         .pColorAttachments = &visAttachment,
-        .pDepthAttachment = &depthAttachment,
+        .pDepthAttachment = (params.depthImageView != VK_NULL_HANDLE) ? &depthAttachment : nullptr,
         .pStencilAttachment = nullptr
     };
 
@@ -214,7 +250,8 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaquePipeline->GetHandle());
 
         MeshletPushConstants opaquePC = params.pushConstants;
-        opaquePC.counterSlot = (opaquePC.isPhase2 != 0u) ? 3u : 0u;
+        opaquePC.isPhase2 = isPhase2 ? 1u : 0u;
+        opaquePC.counterSlot = isPhase2 ? 3u : 0u;
         opaquePC.isMaskPass = 0u;
         vkCmdPushConstants(
             cmd, m_opaquePipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &opaquePC
@@ -247,7 +284,8 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         }
 
         MeshletPushConstants maskPC = params.pushConstants;
-        maskPC.counterSlot = (maskPC.isPhase2 != 0u) ? 4u : 1u;
+        maskPC.isPhase2 = isPhase2 ? 1u : 0u;
+        maskPC.counterSlot = isPhase2 ? 4u : 1u;
         maskPC.isMaskPass = 1u;
         vkCmdPushConstants(
             cmd, m_maskPipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &maskPC

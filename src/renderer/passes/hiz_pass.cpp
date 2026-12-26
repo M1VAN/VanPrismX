@@ -201,7 +201,7 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
 
     // Pre-barrier:
     // 1. Optional D32 depth: DEPTH_ATTACHMENT_OPTIMAL -> DEPTH_READ_ONLY_OPTIMAL (depth write -> compute sample)
-    // 2. HiZPyramid all mips: UNDEFINED -> GENERAL (prior compute read -> compute storage write)
+    // 2. HiZPyramid all mips: UNDEFINED -> GENERAL (prior compute read WAR & prior HiZPass storage write WAW -> compute storage write)
     const VkImageSubresourceRange allHiZMips{
         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
         .baseMipLevel = 0u,
@@ -214,7 +214,7 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
         VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_GENERAL,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_NONE,
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
         allHiZMips
