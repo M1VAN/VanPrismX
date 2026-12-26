@@ -49,6 +49,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     bool emitOpaque = false;
     bool emitMask = false;
     bool emitPhase2Candidate = false;
+    bool isFrustumCulled = false;
+    bool isConeCulled = false;
+    bool isPhase1HiZOccluded = false;
     uint meshletID = 0u;
 
     if (tid < workCount) {
@@ -74,47 +77,54 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
                 frustumVisible = IsFrustumVisible(worldCenter, worldRadius, params);
             }
 
-            bool coneVisible = true;
-            if ((pushConstants.cullingFlags & 2u) != 0u && frustumVisible && b.coneCutoff < 1.0 && frame->cullingParamsAddr != 0u) {
-                Meshlet* meshlets = (Meshlet*)frame->meshletsAddr;
-                bool isDoubleSided = (meshlets[meshletID].flags & k_MeshletFlagDoubleSided) != 0u;
-                if (!isDoubleSided) {
-                    float3 worldAxis = mul((float3x3)frame->modelMatrix, b.coneAxis);
-                    float axisLen = length(worldAxis);
-                    if (axisLen > 0.0001) {
-                        worldAxis /= axisLen;
-                        coneVisible = IsConeVisible(worldCenter, worldRadius, worldAxis, b.coneCutoff, params->cameraPos.xyz);
-                    }
-                }
-            }
-
-            if (frustumVisible && coneVisible) {
-                bool hizOccluded = false;
-                bool runHiZ = ((frame->hizFlags & k_HiZFlagEnableHiZ) != 0u) &&
-                              ((frame->hizFlags & k_HiZFlagHistoryValid) != 0u) &&
-                              (frame->hizParams.w != 0u);
-                if (runHiZ) {
-                    float3 prevViewCenter = mul(frame->prevView, float4(worldCenter, 1.0)).xyz;
-                    float4 aabbUV;
-                    if (ProjectSphereViewToUV(prevViewCenter, worldRadius, frame->prevProjParams.z,
-                                              frame->prevProjParams.x, frame->prevProjParams.y, aabbUV)) {
-                        float sphereDepth = ComputeSphereClosestDepthReverseZ(
-                            prevViewCenter, worldRadius, frame->prevProjParams.z, frame->prevProjParams.w
-                        );
-                        hizOccluded = IsOccludedHiZ_Nanite4x4(
-                            g_textures[frame->hizParams.w], frame->hizParams.xy, frame->hizParams.z,
-                            aabbUV, sphereDepth
-                        );
+            if (!frustumVisible) {
+                isFrustumCulled = true;
+            } else {
+                bool coneVisible = true;
+                if ((pushConstants.cullingFlags & 2u) != 0u && b.coneCutoff < 1.0 && frame->cullingParamsAddr != 0u) {
+                    Meshlet* meshlets = (Meshlet*)frame->meshletsAddr;
+                    bool isDoubleSided = (meshlets[meshletID].flags & k_MeshletFlagDoubleSided) != 0u;
+                    if (!isDoubleSided) {
+                        float3 worldAxis = mul((float3x3)frame->modelMatrix, b.coneAxis);
+                        float axisLen = length(worldAxis);
+                        if (axisLen > 0.0001) {
+                            worldAxis /= axisLen;
+                            coneVisible = IsConeVisible(worldCenter, worldRadius, worldAxis, b.coneCutoff, params->cameraPos.xyz);
+                        }
                     }
                 }
 
-                if (hizOccluded) {
-                    if ((frame->hizFlags & k_HiZFlagEnableTwoPhase) != 0u) {
-                        emitPhase2Candidate = true;
-                    }
+                if (!coneVisible) {
+                    isConeCulled = true;
                 } else {
-                    emitOpaque = !isMask;
-                    emitMask = isMask;
+                    bool hizOccluded = false;
+                    bool runHiZ = ((frame->hizFlags & k_HiZFlagEnableHiZ) != 0u) &&
+                                  ((frame->hizFlags & k_HiZFlagHistoryValid) != 0u) &&
+                                  (frame->hizParams.w != 0u);
+                    if (runHiZ) {
+                        float3 prevViewCenter = mul(frame->prevView, float4(worldCenter, 1.0)).xyz;
+                        float4 aabbUV;
+                        if (ProjectSphereViewToUV(prevViewCenter, worldRadius, frame->prevProjParams.z,
+                                                  frame->prevProjParams.x, frame->prevProjParams.y, aabbUV)) {
+                            float sphereDepth = ComputeSphereClosestDepthReverseZ(
+                                prevViewCenter, worldRadius, frame->prevProjParams.z, frame->prevProjParams.w
+                            );
+                            hizOccluded = IsOccludedHiZ_Nanite4x4(
+                                g_textures[frame->hizParams.w], frame->hizParams.xy, frame->hizParams.z,
+                                aabbUV, sphereDepth
+                            );
+                        }
+                    }
+
+                    if (hizOccluded) {
+                        isPhase1HiZOccluded = true;
+                        if ((frame->hizFlags & k_HiZFlagEnableTwoPhase) != 0u) {
+                            emitPhase2Candidate = true;
+                        }
+                    } else {
+                        emitOpaque = !isMask;
+                        emitMask = isMask;
+                    }
                 }
             }
         } else {
@@ -196,8 +206,28 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     }
 
     uint totalVisibleWave = opaqueWaveCount + maskWaveCount;
-    if (totalVisibleWave > 0u && frame->cullingOutputAddr != 0u && WaveIsFirstLane()) {
+    uint frustumWave = WaveActiveCountBits(isFrustumCulled);
+    uint coneWave = WaveActiveCountBits(isConeCulled);
+    uint p1OccWave = WaveActiveCountBits(isPhase1HiZOccluded);
+
+    if (frame->cullingOutputAddr != 0u && WaveIsFirstLane()) {
         GpuCullingOutputs* outPtr = (GpuCullingOutputs*)frame->cullingOutputAddr;
-        InterlockedAdd(outPtr->visibleMeshlets, totalVisibleWave);
+        // Write only phase1Visible / phase2Rescued on GPU (visibleMeshlets summed on CPU readback to halve atomics).
+        if (totalVisibleWave > 0u) {
+            if (pushConstants.isPhase2 == 0u) {
+                InterlockedAdd(outPtr->phase1Visible, totalVisibleWave);
+            } else {
+                InterlockedAdd(outPtr->phase2Rescued, totalVisibleWave);
+            }
+        }
+        if (frustumWave > 0u) {
+            InterlockedAdd(outPtr->frustumCulled, frustumWave);
+        }
+        if (coneWave > 0u) {
+            InterlockedAdd(outPtr->coneCulled, coneWave);
+        }
+        if (p1OccWave > 0u) {
+            InterlockedAdd(outPtr->phase1Occluded, p1OccWave);
+        }
     }
 }

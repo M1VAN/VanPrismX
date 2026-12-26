@@ -128,8 +128,15 @@ public struct GpuCullingParams {
     public float4 _pad;
 };
 
+// 64-byte per-frame culling telemetry (matches src/renderer/scene/meshlet_culler.h)
 public struct GpuCullingOutputs {
-    public uint visibleMeshlets;
+    public uint visibleMeshlets; // Offset 0  (finalVisible = phase1Visible + phase2Rescued)
+    public uint frustumCulled;   // Offset 4
+    public uint coneCulled;      // Offset 8
+    public uint phase1Occluded;  // Offset 12
+    public uint phase1Visible;   // Offset 16
+    public uint phase2Rescued;   // Offset 20
+    public uint _pad[10];        // Offset 24..63 -> 64 bytes
 };
 
 public struct MeshletPushConstants {

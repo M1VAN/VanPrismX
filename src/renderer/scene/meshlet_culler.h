@@ -26,10 +26,16 @@ struct alignas(16) GpuCullingParams {
 };
 static_assert(sizeof(GpuCullingParams) == 128, "GpuCullingParams must be 128 bytes");
 
-struct alignas(4) GpuCullingOutputs {
-    uint32_t visibleMeshlets = 0;
+struct alignas(16) GpuCullingOutputs {
+    uint32_t visibleMeshlets = 0; // Offset 0  (finalVisible = phase1Visible + phase2Rescued)
+    uint32_t frustumCulled = 0;   // Offset 4
+    uint32_t coneCulled = 0;      // Offset 8
+    uint32_t phase1Occluded = 0;  // Offset 12 (sent to Phase 2 candidates when two-phase enabled)
+    uint32_t phase1Visible = 0;   // Offset 16
+    uint32_t phase2Rescued = 0;   // Offset 20
+    uint32_t _pad[10]{};          // Offset 24..63 -> 64 bytes
 };
-static_assert(sizeof(GpuCullingOutputs) == 4, "GpuCullingOutputs must be 4 bytes");
+static_assert(sizeof(GpuCullingOutputs) == 64, "GpuCullingOutputs must be 64 bytes");
 
 struct alignas(16) GpuCullCounters {
     uint32_t phase1VisibleOpaque = 0;  // Slot 0
@@ -107,7 +113,7 @@ public:
     // Ensures visible/candidate ID buffers hold at least totalMeshlets entries.
     [[nodiscard]] std::expected<void, MeshletCullerError> EnsureCapacity(uint32_t totalMeshlets) noexcept;
 
-    [[nodiscard]] uint32_t ReadbackTelemetry(uint32_t frameIndex) noexcept;
+    const GpuCullingOutputs& ReadbackTelemetry(uint32_t frameIndex) noexcept;
     void RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex) const noexcept;
 
     // Uploads GpuCullingParams for the frame (respecting freezeView) and returns active cullingFlags.
@@ -145,7 +151,8 @@ public:
     // Settings & Telemetry
     [[nodiscard]] MeshletCullerSettings& GetSettings() noexcept { return m_settings; }
     [[nodiscard]] const MeshletCullerSettings& GetSettings() const noexcept { return m_settings; }
-    [[nodiscard]] uint32_t GetLastVisibleMeshlets() const noexcept { return m_lastVisibleMeshlets; }
+    [[nodiscard]] const GpuCullingOutputs& GetLastTelemetry() const noexcept { return m_lastTelemetry; }
+    [[nodiscard]] uint32_t GetLastVisibleMeshlets() const noexcept { return m_lastTelemetry.visibleMeshlets; }
     [[nodiscard]] uint32_t GetCapacity() const noexcept { return m_meshletCapacity; }
     [[nodiscard]] std::string_view GetDebugName() const noexcept { return m_debugName; }
 
@@ -199,8 +206,8 @@ private:
     std::unique_ptr<rhi::Buffer> m_phase2CandidateIdsBuffer;
 
     GpuCullingParams m_frozenCullingParams{};
+    GpuCullingOutputs m_lastTelemetry{};
     MeshletCullerSettings m_settings{};
-    uint32_t m_lastVisibleMeshlets = 0;
     uint32_t m_meshletCapacity = 0;
     std::string m_debugName;
 };

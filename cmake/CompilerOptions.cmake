@@ -27,6 +27,7 @@ target_compile_options(vpx_compiler_options INTERFACE
         /utf-8
         /arch:AVX2
         /W4
+        /wd4324 # Intentional alignas() padding on GPU structs / classes holding them
         $<$<BOOL:${VPX_WARNINGS_AS_ERRORS}>:/WX>
     >
 )

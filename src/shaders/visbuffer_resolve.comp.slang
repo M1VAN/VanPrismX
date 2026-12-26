@@ -70,14 +70,14 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     }
 
     uint2 vis = visibilityTexture[pixelCoord];
-    uint meshletID = vis.x;
+    uint rawMeshletID = vis.x;
     uint primitiveID = vis.y;
 
     float2 extent = float2(pushConstants.screenExtent);
     float2 pixelCenter = float2(pixelCoord) + float2(0.5, 0.5);
 
-    // 1. Sky Background (Pure Linear HDR)
-    if (meshletID == 0xFFFFFFFFu || primitiveID == 0xFFFFFFFFu) {
+    // 1. Sky Background (Pure Linear HDR) — check sentinel BEFORE unmasking bit 31 phase tag
+    if (rawMeshletID == 0xFFFFFFFFu || primitiveID == 0xFFFFFFFFu) {
         if (frame->debugMode == 8u) {
             outputHdrTexture[pixelCoord] = float4(1.0, 1.0, 1.0, 1.0); // White Furnace background
             return;
@@ -91,9 +91,17 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
         return;
     }
 
-    // 2. Fast Meshlet Cluster Debug Mode
+    uint isPhase2 = (rawMeshletID >> 31u) & 1u;
+    uint meshletID = rawMeshletID & 0x7FFFFFFFu;
+
+    // 2. Fast Meshlet Cluster & Hi-Z Two-Phase Debug Modes
     if (frame->debugMode == 1u) {
         outputHdrTexture[pixelCoord] = float4(GetMeshletDebugColor(meshletID), 1.0);
+        return;
+    }
+    if (frame->debugMode == 10u) {
+        float3 phaseColor = (isPhase2 != 0u) ? float3(0.95, 0.15, 0.85) : float3(0.15, 0.85, 0.25);
+        outputHdrTexture[pixelCoord] = float4(phaseColor, 1.0);
         return;
     }
 

@@ -583,7 +583,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     }
 
     if (!m_culler->GetSettings().freezeView || !m_hasValidCullData) {
-        (void)m_culler->ReadbackTelemetry(currentFrameIndex);
+        m_culler->ReadbackTelemetry(currentFrameIndex);
     }
 
     float deltaTime = m_frameTimeMs * 0.001f;
@@ -869,11 +869,23 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
     };
 
     auto& cullerSettings = m_culler->GetSettings();
+    const auto& telemetry = m_culler->GetLastTelemetry();
     ui::CullingDiagnosticsInfo cullingInfo{
-        .totalMeshlets = m_model ? m_model->GetTotalMeshlets() : 0,
-        .visibleMeshlets = m_culler->GetLastVisibleMeshlets(),
+        .totalMeshlets = m_model ? m_model->GetTotalMeshlets() : 0u,
+        .visibleMeshlets = telemetry.visibleMeshlets,
+        .frustumCulled = telemetry.frustumCulled,
+        .coneCulled = telemetry.coneCulled,
+        .phase1Occluded = telemetry.phase1Occluded,
+        .phase1Visible = telemetry.phase1Visible,
+        .phase2Rescued = telemetry.phase2Rescued,
+        .hizWidth = m_hizPyramid ? m_hizPyramid->GetWidth() : 0u,
+        .hizHeight = m_hizPyramid ? m_hizPyramid->GetHeight() : 0u,
+        .hizMipCount = m_hizPyramid ? m_hizPyramid->GetMipCount() : 0u,
+        .historyValid = m_historyValid,
         .enableFrustum = cullerSettings.enableFrustum,
         .enableCone = cullerSettings.enableCone,
+        .enableHiZ = m_enableHiZ,
+        .enableTwoPhase = m_enableTwoPhase,
         .freezeCullingView = cullerSettings.freezeView
     };
 
@@ -894,6 +906,12 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
     m_toneMapMode = renderInfo.toneMapMode;
     m_exposureEV = renderInfo.exposureEV;
     m_hizMipPreview = renderInfo.hizMipPreview;
+
+    if (!m_enableHiZ && cullingInfo.enableHiZ) {
+        InvalidateHiZHistory();
+    }
+    m_enableHiZ = cullingInfo.enableHiZ;
+    m_enableTwoPhase = cullingInfo.enableTwoPhase;
 
     cullerSettings.enableFrustum = cullingInfo.enableFrustum;
     cullerSettings.enableCone = cullingInfo.enableCone;

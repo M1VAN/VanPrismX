@@ -41,13 +41,24 @@ struct CameraDiagnosticsInfo {
 struct CullingDiagnosticsInfo {
     uint32_t totalMeshlets = 0;
     uint32_t visibleMeshlets = 0;
+    uint32_t frustumCulled = 0;
+    uint32_t coneCulled = 0;
+    uint32_t phase1Occluded = 0;
+    uint32_t phase1Visible = 0;
+    uint32_t phase2Rescued = 0;
+    uint32_t hizWidth = 0;
+    uint32_t hizHeight = 0;
+    uint32_t hizMipCount = 0;
+    bool historyValid = false;
     bool enableFrustum = true;
     bool enableCone = true;
+    bool enableHiZ = true;
+    bool enableTwoPhase = true;
     bool freezeCullingView = false;
 };
 
 struct RenderDiagnosticsInfo {
-    uint32_t debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace, 9: Hi-Z Mip Preview
+    uint32_t debugMode = 0;   // 0..8 existing, 9: Hi-Z Mip Preview, 10: Hi-Z Two-Phase Color
     uint32_t toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float exposureEV = 0.0f;  // [-4.0, +4.0]
     int32_t hizMipPreview = -1; // -1: off, [0 .. hizMipCount - 1]: inspected mip level
