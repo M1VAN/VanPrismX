@@ -79,6 +79,10 @@ public:
     [[nodiscard]] float GetMoveSpeed() const noexcept { return m_moveSpeed; }
     [[nodiscard]] float GetSensitivity() const noexcept { return m_mouseSensitivity; }
 
+    // Lens & Clip Plane Getters
+    [[nodiscard]] float GetNearPlane() const noexcept { return m_nearPlane; }
+    [[nodiscard]] float GetFarPlane() const noexcept { return m_farPlane; }
+
 private:
     void UpdateMatrices() noexcept;
     void UpdateVectorsFromAngles() noexcept;

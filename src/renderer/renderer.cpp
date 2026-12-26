@@ -321,9 +321,8 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_frameUniformsBuffer = std::move(frameUboRes.value());
 
-    // Initialize Visibility Pass (Opaque + Alpha-Mask Mesh Shader Pipelines sharing Set 0 BindlessHeap)
+    // Initialize Visibility Pass (Opaque + Alpha-Mask Direct Mesh Shader Pipelines sharing Set 0 BindlessHeap)
     auto visPassResult = VisibilityPass::Create(*m_context, {
-        .taskShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.task.spv",
         .meshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.mesh.spv",
         .fragmentShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet.frag.spv",
         .maskMeshShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet_mask.mesh.spv",
@@ -429,7 +428,10 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
 
     auto cullerRes = MeshletCuller::Create(*m_context, {
-        .maxDrawCount = 2,
+        .cullShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet_cull.comp.spv",
+        .finalizeShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "meshlet_cull_finalize.comp.spv",
+        .bindlessSetLayout = m_bindlessHeap->GetLayout(),
+        .initialCapacity = std::max(65536u, m_model->GetTotalMeshlets()),
         .debugName = "MainMeshletCuller"
     });
     if (!cullerRes.has_value()) {
@@ -554,6 +556,13 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     float deltaTime = m_frameTimeMs * 0.001f;
     UpdateCameraAndUi(deltaTime);
 
+    // Ensure culler ID buffers fit active model BEFORE AcquireNextImage so growth/failure
+    // cannot leave an acquired swapchain image or signaled semaphore orphaned.
+    if (auto capRes = m_culler->EnsureCapacity(m_model->GetTotalMeshlets()); !capRes.has_value()) {
+        VPX_LOG_ERROR(Render, "MeshletCuller::EnsureCapacity failed: {}", MeshletCullerErrorToString(capRes.error()));
+        return std::unexpected(RendererError::FrameBeginFailed);
+    }
+
     auto& currentFrame = m_frameManager->GetCurrentFrame();
     VkCommandBuffer cmd = currentFrame.mainCommandBuffer;
 
@@ -578,9 +587,22 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_pendingAcquireImages.clear();
     }
 
-    // 3. Upload FrameUniforms BDA Ring Slot & Prepare 2-Slot Culling (Opaque + Mask)
-    glm::mat4 model = glm::mat4(1.0f);
-    glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
+    // 3. Upload FrameUniforms BDA Ring Slot & run Phase 1 Compute Cull
+    const glm::mat4 model = glm::mat4(1.0f);
+    const glm::mat4& view = m_camera.GetViewMatrix();
+    const glm::mat4& proj = m_camera.GetProjectionMatrix();
+    const glm::mat4 mvp = m_camera.GetViewProjectionMatrix() * model;
+    const glm::vec4 projParams(
+        proj[0][0],
+        std::abs(proj[1][1]),
+        m_camera.GetNearPlane(),
+        m_camera.GetFarPlane()
+    );
+    const glm::uvec4 hizParams = m_hizPyramid
+        ? glm::uvec4(m_hizPyramid->GetWidth(), m_hizPyramid->GetHeight(), m_hizPyramid->GetMipCount(), m_hizPyramid->GetBindlessIndex())
+        : glm::uvec4(0u);
+
+    const uint32_t cullingFlags = m_culler->UpdateCullingParams(currentFrameIndex, m_camera);
 
     const size_t frameSlotOffset = static_cast<size_t>(currentFrameIndex) * k_FrameUniformsSlotStride;
     const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
@@ -607,31 +629,61 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         .totalMeshlets = m_model->GetTotalMeshlets(),
         .opaqueMeshletCount = m_model->GetOpaqueMeshletCount(),
         .maskMeshletCount = m_model->GetMaskMeshletCount(),
-        .time = m_totalTime
+        .time = m_totalTime,
+        .view = view,
+        .prevView = view,
+        .prevViewProj = mvp,
+        .projParams = projParams,
+        .prevProjParams = projParams,
+        .hizParams = hizParams,
+        .visibleOpaqueIdsAddr = m_culler->GetVisibleOpaqueIdsAddress(),
+        .visibleMaskIdsAddr = m_culler->GetVisibleMaskIdsAddress(),
+        .phase2CandidatesAddr = m_culler->GetPhase2CandidateIdsAddress(),
+        .hizFlags = 0u // Hi-Z two-phase occlusion activates in Phase 2.3d
     };
     m_frameUniformsBuffer->Upload(&frameUniforms, sizeof(GpuFrameUniforms), frameSlotOffset);
 
-    // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> TASK/MESH/FRAGMENT/COMPUTE shader storage reads
-    VkMemoryBarrier2 frameUboBarrier{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+    // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> COMPUTE/MESH/FRAGMENT shader storage reads
+    const VkBufferMemoryBarrier2 frameUboBarrier{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
         .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+        .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
                         VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
-                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = m_frameUniformsBuffer->GetHandle(),
+        .offset = frameSlotOffset,
+        .size = sizeof(GpuFrameUniforms)
     };
-    VkDependencyInfo frameUboDep{
+    const VkDependencyInfo frameUboDep{
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .memoryBarrierCount = 1,
-        .pMemoryBarriers = &frameUboBarrier
+        .bufferMemoryBarrierCount = 1u,
+        .pBufferMemoryBarriers = &frameUboBarrier
     };
     vkCmdPipelineBarrier2(cmd, &frameUboDep);
 
-    MeshletPushConstants pushConstants = m_culler->Prepare(cmd, currentFrameIndex, m_camera, *m_model, frameUniformsAddr);
+    m_culler->RecordPhase1Cull(
+        cmd,
+        currentFrameIndex,
+        m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
+        frameUniformsAddr,
+        m_model->GetTotalMeshlets(),
+        cullingFlags,
+        m_tracyGpuCtx
+    );
 
-    // 4. Record 4-Pass Pipeline (Visibility -> Resolve -> ToneMap -> UI)
+    const MeshletPushConstants pushConstants{
+        .frameUniformsAddr = frameUniformsAddr,
+        .cullCountersAddr = m_culler->GetCullCountersAddress(),
+        .counterSlot = 0u,
+        .isMaskPass = 0u,
+        .isPhase2 = 0u
+    };
+
+    // 4. Record Pipeline (Visibility -> Hi-Z -> Resolve -> ToneMap -> UI)
     RecordRenderPasses(cmd, currentFrameIndex, imageIndex, pushConstants, frameUniformsAddr);
 
     // 5. Submit Frame to Graphics Queue
@@ -808,11 +860,8 @@ void Renderer::RecordRenderPasses(
         .maskMeshletCount = m_model->GetMaskMeshletCount(),
         .gpuProfileCtx = m_tracyGpuCtx,
         .indirectBuffer = m_culler->GetIndirectCommandBuffer(),
-        .opaqueIndirectOffset = m_culler->GetIndirectOffset(frameIndex, 0u),
-        .maskIndirectOffset = m_culler->GetIndirectOffset(frameIndex, 1u),
-        .countBuffer = m_culler->GetCountBuffer(),
-        .opaqueCountOffset = m_culler->GetCountOffset(frameIndex, 0u),
-        .maskCountOffset = m_culler->GetCountOffset(frameIndex, 1u)
+        .opaqueIndirectOffset = MeshletCuller::GetIndirectOffset(0u),
+        .maskIndirectOffset = MeshletCuller::GetIndirectOffset(1u)
     });
     m_culler->RecordTelemetryCopy(cmd, frameIndex);
 

@@ -18,6 +18,7 @@ file(MAKE_DIRECTORY "${SHADER_BIN_DIR}")
 set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/gpu_types.slang"
     "${SHADER_SRC_DIR}/common/bindless.slang"
+    "${SHADER_SRC_DIR}/common/hiz_cull.slang"
     "${SHADER_SRC_DIR}/common/barycentrics.slang"
     "${SHADER_SRC_DIR}/common/pbr.slang"
     "${SHADER_SRC_DIR}/common/ibl.slang"
@@ -65,21 +66,23 @@ function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
     )
 endfunction()
 
-vpx_add_slang_shader("meshlet.task.slang"           amplification "meshlet.task.spv")
-vpx_add_slang_shader("meshlet.mesh.slang"           mesh          "meshlet.mesh.spv")
-vpx_add_slang_shader("meshlet.frag.slang"           fragment      "meshlet.frag.spv")
-vpx_add_slang_shader("meshlet_mask.mesh.slang"      mesh          "meshlet_mask.mesh.spv")
-vpx_add_slang_shader("meshlet_mask.frag.slang"      fragment      "meshlet_mask.frag.spv")
-vpx_add_slang_shader("visbuffer_resolve.comp.slang" compute       "visbuffer_resolve.comp.spv")
-vpx_add_slang_shader("dfg_lut.comp.slang"           compute       "dfg_lut.comp.spv")
-vpx_add_slang_shader("fullscreen.mesh.slang"        mesh          "fullscreen.mesh.spv")
-vpx_add_slang_shader("tonemap.frag.slang"           fragment      "tonemap.frag.spv")
-vpx_add_slang_shader("hiz_mip0.comp.slang"          compute       "hiz_mip0.comp.spv")
-vpx_add_slang_shader("hiz_downsample.comp.slang"    compute       "hiz_downsample.comp.spv")
+vpx_add_slang_shader("meshlet_cull.comp.slang"        compute       "meshlet_cull.comp.spv")
+vpx_add_slang_shader("meshlet_cull_finalize.comp.slang" compute     "meshlet_cull_finalize.comp.spv")
+vpx_add_slang_shader("meshlet.mesh.slang"             mesh          "meshlet.mesh.spv")
+vpx_add_slang_shader("meshlet.frag.slang"             fragment      "meshlet.frag.spv")
+vpx_add_slang_shader("meshlet_mask.mesh.slang"        mesh          "meshlet_mask.mesh.spv")
+vpx_add_slang_shader("meshlet_mask.frag.slang"        fragment      "meshlet_mask.frag.spv")
+vpx_add_slang_shader("visbuffer_resolve.comp.slang"   compute       "visbuffer_resolve.comp.spv")
+vpx_add_slang_shader("dfg_lut.comp.slang"             compute       "dfg_lut.comp.spv")
+vpx_add_slang_shader("fullscreen.mesh.slang"          mesh          "fullscreen.mesh.spv")
+vpx_add_slang_shader("tonemap.frag.slang"             fragment      "tonemap.frag.spv")
+vpx_add_slang_shader("hiz_mip0.comp.slang"            compute       "hiz_mip0.comp.spv")
+vpx_add_slang_shader("hiz_downsample.comp.slang"      compute       "hiz_downsample.comp.spv")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
-        "${SHADER_BIN_DIR}/meshlet.task.spv"
+        "${SHADER_BIN_DIR}/meshlet_cull.comp.spv"
+        "${SHADER_BIN_DIR}/meshlet_cull_finalize.comp.spv"
         "${SHADER_BIN_DIR}/meshlet.mesh.spv"
         "${SHADER_BIN_DIR}/meshlet.frag.spv"
         "${SHADER_BIN_DIR}/meshlet_mask.mesh.spv"

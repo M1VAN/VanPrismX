@@ -1,17 +1,5 @@
-// VanPrismX - Opaque Visibility Pass Mesh Shader (Position-Only Stream 0 Fetch)
+// VanPrismX - Opaque Visibility Pass Direct Mesh Shader (Position-Only Stream 0 Fetch)
 import common.gpu_types;
-
-struct TaskPayload {
-    uint meshletIndices[32];
-};
-
-struct MeshletPushConstants {
-    uint64_t frameUniformsAddr;
-    uint meshletOffset;
-    uint meshletCount;
-    uint cullingFlags;
-    uint _pad;
-};
 
 [[vk::push_constant]]
 MeshletPushConstants pushConstants;
@@ -29,16 +17,25 @@ struct PrimitiveOutput {
 [numthreads(32, 1, 1)]
 [shader("mesh")]
 void main(
-    in uint groupID  : SV_GroupID,
+    in uint3 groupID : SV_GroupID,
     in uint threadID : SV_GroupThreadID,
-    in payload TaskPayload payload,
     out vertices VertexOutput vertices[64],
     out indices uint3 triangles[126],
     out primitives PrimitiveOutput primitives[126]
 ) {
-    GpuFrameUniforms* frame = (GpuFrameUniforms*)pushConstants.frameUniformsAddr;
+    uint* counters = (uint*)pushConstants.cullCountersAddr;
+    uint visibleCount = counters[pushConstants.counterSlot];
+    uint visibleIdx = groupID.y * k_MaxMeshWorkGroupCountX + groupID.x;
+    if (visibleIdx >= visibleCount) {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
 
-    uint meshletID = WaveReadLaneFirst(payload.meshletIndices[groupID]);
+    GpuFrameUniforms* frame = (GpuFrameUniforms*)pushConstants.frameUniformsAddr;
+    uint baseOffset = (pushConstants.isPhase2 != 0u) ? counters[0u] : 0u;
+    uint* visibleIds = (uint*)frame->visibleOpaqueIdsAddr;
+    uint meshletID = WaveReadLaneFirst(visibleIds[baseOffset + visibleIdx]);
+
     Meshlet* meshlets = (Meshlet*)frame->meshletsAddr;
     Meshlet meshlet = meshlets[meshletID];
 

@@ -5,6 +5,8 @@ import common.gpu_types;
 ConstantBuffer<GpuFrameUniforms> g_frame;
 ConstantBuffer<GpuMaterial> g_material;
 ConstantBuffer<Meshlet> g_meshlet;
+ConstantBuffer<GpuCullCounters> g_cullCounters;
+ConstantBuffer<MeshletPushConstants> g_meshletPush;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -12,4 +14,6 @@ void main() {
     let _f = g_frame.vertexPositionsAddr;
     let _m = g_material.flags;
     let _ml = g_meshlet.flags;
+    let _cc = g_cullCounters.phase1VisibleOpaque;
+    let _mp = g_meshletPush.counterSlot;
 }

@@ -22,15 +22,16 @@ enum class VisibilityPassError : uint8_t {
 
 [[nodiscard]] std::string_view VisibilityPassErrorToString(VisibilityPassError error) noexcept;
 
-// Compact 24-byte push constants (all geometry/material/culling BDA lives in GpuFrameUniforms)
+// Compact 32-byte push constants for Direct Mesh Shaders (all geometry/culling BDA lives in GpuFrameUniforms)
 struct alignas(8) MeshletPushConstants {
     uint64_t frameUniformsAddr = 0;
-    uint32_t meshletOffset = 0;
-    uint32_t meshletCount = 0;
-    uint32_t cullingFlags = 0;
+    uint64_t cullCountersAddr = 0;
+    uint32_t counterSlot = 0; // GpuCullCounters index: 0=P1 Opaque, 1=P1 Mask, 3=P2 Opaque, 4=P2 Mask
+    uint32_t isMaskPass = 0;  // 0=visibleOpaqueIdsAddr, 1=visibleMaskIdsAddr
+    uint32_t isPhase2 = 0;    // 0=Phase 1, 1=Phase 2
     uint32_t _pad = 0;
 };
-static_assert(sizeof(MeshletPushConstants) == 24, "MeshletPushConstants must be 24 bytes");
+static_assert(sizeof(MeshletPushConstants) == 32, "MeshletPushConstants must be 32 bytes");
 
 struct VisibilityPassParams {
     VisibilityBuffer& visibilityBuffer;
@@ -43,18 +44,14 @@ struct VisibilityPassParams {
     uint32_t maskMeshletCount = 0;
     TracyVkCtx gpuProfileCtx = nullptr;
 
-    // GPU-Driven Indirect Drawing parameters (Slot 0 = Opaque, Slot 1 = Mask)
+    // GPU-Driven Direct Mesh Indirect Drawing (Slot 0/1 = Phase 1 Opaque/Mask, Slot 2/3 = Phase 2 Opaque/Mask)
     VkBuffer indirectBuffer = VK_NULL_HANDLE;
     VkDeviceSize opaqueIndirectOffset = 0;
-    VkDeviceSize maskIndirectOffset = 0;
-    VkBuffer countBuffer = VK_NULL_HANDLE;
-    VkDeviceSize opaqueCountOffset = 0;
-    VkDeviceSize maskCountOffset = 0;
+    VkDeviceSize maskIndirectOffset = sizeof(VkDrawMeshTasksIndirectCommandEXT);
     uint32_t stride = sizeof(VkDrawMeshTasksIndirectCommandEXT);
 };
 
 struct VisibilityPassCreateInfo {
-    std::filesystem::path taskShaderPath = "shaders/meshlet.task.spv";
     std::filesystem::path meshShaderPath = "shaders/meshlet.mesh.spv";
     std::filesystem::path fragmentShaderPath = "shaders/meshlet.frag.spv";
     std::filesystem::path maskMeshShaderPath = "shaders/meshlet_mask.mesh.spv";

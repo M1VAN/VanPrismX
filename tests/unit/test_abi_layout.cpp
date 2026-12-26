@@ -15,7 +15,7 @@
 namespace {
 
 // Compile-time ABI parity against src/shaders/common/gpu_types.slang,
-// src/shaders/meshlet.task.slang, and src/shaders/visbuffer_resolve.comp.slang
+// src/shaders/meshlet_cull.comp.slang, src/shaders/meshlet.mesh.slang, and src/shaders/visbuffer_resolve.comp.slang
 // under -fvk-use-scalar-layout.
 static_assert(std::is_trivially_copyable_v<vpx::VertexPosition>);
 static_assert(sizeof(vpx::VertexPosition) == 12u);
@@ -65,7 +65,7 @@ static_assert(offsetof(vpx::renderer::GpuMaterial, ior) == 88u);
 static_assert(offsetof(vpx::renderer::GpuMaterial, flags) == 92u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuFrameUniforms>);
-static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 464u);
+static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 736u);
 static_assert(alignof(vpx::renderer::GpuFrameUniforms) == 16u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, viewProj) == 0u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, invViewProj) == 64u);
@@ -79,6 +79,16 @@ static_assert(offsetof(vpx::renderer::GpuFrameUniforms, materialsAddr) == 400u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, cullingOutputAddr) == 416u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, dfgLutTexIdx) == 424u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, time) == 452u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, view) == 464u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, prevView) == 528u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, prevViewProj) == 592u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, projParams) == 656u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, prevProjParams) == 672u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hizParams) == 688u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, visibleOpaqueIdsAddr) == 704u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, visibleMaskIdsAddr) == 712u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, phase2CandidatesAddr) == 720u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hizFlags) == 728u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullingParams>);
 static_assert(sizeof(vpx::renderer::GpuCullingParams) == 128u);
@@ -89,13 +99,37 @@ static_assert(offsetof(vpx::renderer::GpuCullingParams, cameraPos) == 96u);
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullingOutputs>);
 static_assert(sizeof(vpx::renderer::GpuCullingOutputs) == 4u);
 
+static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullCounters>);
+static_assert(sizeof(vpx::renderer::GpuCullCounters) == 32u);
+static_assert(alignof(vpx::renderer::GpuCullCounters) == 16u);
+static_assert(offsetof(vpx::renderer::GpuCullCounters, phase1VisibleOpaque) == 0u);
+static_assert(offsetof(vpx::renderer::GpuCullCounters, phase1VisibleMask) == 4u);
+static_assert(offsetof(vpx::renderer::GpuCullCounters, phase2CandidateCount) == 8u);
+static_assert(offsetof(vpx::renderer::GpuCullCounters, phase2VisibleOpaque) == 12u);
+static_assert(offsetof(vpx::renderer::GpuCullCounters, phase2VisibleMask) == 16u);
+
+static_assert(std::is_trivially_copyable_v<vpx::renderer::ComputeCullPushConstants>);
+static_assert(sizeof(vpx::renderer::ComputeCullPushConstants) == 32u);
+static_assert(offsetof(vpx::renderer::ComputeCullPushConstants, frameUniformsAddr) == 0u);
+static_assert(offsetof(vpx::renderer::ComputeCullPushConstants, cullCountersAddr) == 8u);
+static_assert(offsetof(vpx::renderer::ComputeCullPushConstants, cullingFlags) == 16u);
+static_assert(offsetof(vpx::renderer::ComputeCullPushConstants, isPhase2) == 20u);
+
+static_assert(std::is_trivially_copyable_v<vpx::renderer::CullFinalizePushConstants>);
+static_assert(sizeof(vpx::renderer::CullFinalizePushConstants) == 32u);
+static_assert(offsetof(vpx::renderer::CullFinalizePushConstants, cullCountersAddr) == 0u);
+static_assert(offsetof(vpx::renderer::CullFinalizePushConstants, indirectCmdAddr) == 8u);
+static_assert(offsetof(vpx::renderer::CullFinalizePushConstants, phase2DispatchIndirectAddr) == 16u);
+static_assert(offsetof(vpx::renderer::CullFinalizePushConstants, isPhase2) == 24u);
+
 static_assert(std::is_trivially_copyable_v<vpx::renderer::MeshletPushConstants>);
-static_assert(sizeof(vpx::renderer::MeshletPushConstants) == 24u);
+static_assert(sizeof(vpx::renderer::MeshletPushConstants) == 32u);
 static_assert(offsetof(vpx::renderer::MeshletPushConstants, frameUniformsAddr) == 0u);
-static_assert(offsetof(vpx::renderer::MeshletPushConstants, meshletOffset) == 8u);
-static_assert(offsetof(vpx::renderer::MeshletPushConstants, meshletCount) == 12u);
-static_assert(offsetof(vpx::renderer::MeshletPushConstants, cullingFlags) == 16u);
-static_assert(offsetof(vpx::renderer::MeshletPushConstants, _pad) == 20u);
+static_assert(offsetof(vpx::renderer::MeshletPushConstants, cullCountersAddr) == 8u);
+static_assert(offsetof(vpx::renderer::MeshletPushConstants, counterSlot) == 16u);
+static_assert(offsetof(vpx::renderer::MeshletPushConstants, isMaskPass) == 20u);
+static_assert(offsetof(vpx::renderer::MeshletPushConstants, isPhase2) == 24u);
+static_assert(offsetof(vpx::renderer::MeshletPushConstants, _pad) == 28u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::ResolvePushConstants>);
 static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 32u);
@@ -111,10 +145,11 @@ static_assert(offsetof(vpx::renderer::HiZPassPushConstants, srcExtent) == 0u);
 static_assert(offsetof(vpx::renderer::HiZPassPushConstants, dstExtent) == 8u);
 
 TEST(AbiLayoutTest, GpuStructsMatchScalarLayout) {
-    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 464u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 736u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuMaterial), 96u);
     EXPECT_EQ(sizeof(vpx::renderer::Meshlet), 16u);
     EXPECT_EQ(sizeof(vpx::renderer::MeshletBounds), 32u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuCullCounters), 32u);
     EXPECT_GE(vpx::renderer::k_FrameUniformsSlotStride, sizeof(vpx::renderer::GpuFrameUniforms));
 }
 

@@ -8,7 +8,7 @@ from typing import Any
 
 EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
     "GpuFrameUniforms": (
-        464,
+        736,
         {
             "viewProj": 0,
             "invViewProj": 64,
@@ -36,6 +36,41 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "time": 452,
             "_pad0": 456,
             "_pad1": 460,
+            "view": 464,
+            "prevView": 528,
+            "prevViewProj": 592,
+            "projParams": 656,
+            "prevProjParams": 672,
+            "hizParams": 688,
+            "visibleOpaqueIdsAddr": 704,
+            "visibleMaskIdsAddr": 712,
+            "phase2CandidatesAddr": 720,
+            "hizFlags": 728,
+            "_pad2": 732,
+        },
+    ),
+    "GpuCullCounters": (
+        32,
+        {
+            "phase1VisibleOpaque": 0,
+            "phase1VisibleMask": 4,
+            "phase2CandidateCount": 8,
+            "phase2VisibleOpaque": 12,
+            "phase2VisibleMask": 16,
+            "_pad0": 20,
+            "_pad1": 24,
+            "_pad2": 28,
+        },
+    ),
+    "MeshletPushConstants": (
+        32,
+        {
+            "frameUniformsAddr": 0,
+            "cullCountersAddr": 8,
+            "counterSlot": 16,
+            "isMaskPass": 20,
+            "isPhase2": 24,
+            "_pad": 28,
         },
     ),
     "GpuMaterial": (
