@@ -1,4 +1,5 @@
 #include "renderer/passes/visibility_pass.h"
+
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/barriers.h"
@@ -59,14 +60,14 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
     m_debugName = info.debugName;
 
     constexpr VkShaderStageFlags k_PushStages =
-        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-    // 1. Opaque Pipeline (back-face culling ON, [earlydepthstencil], position-only mesh shader)
+    // 1. Opaque Direct Mesh Pipeline (no Task Shader stage, back-face culling ON, [earlydepthstencil])
     rhi::PipelineCreateInfo opaqueInfo{
         .context = &context,
         .meshShaderPath = info.meshShaderPath,
         .fragmentShaderPath = info.fragmentShaderPath,
-        .taskShaderPath = info.taskShaderPath,
+        .taskShaderPath = {},
         .descriptorSetLayout = VK_NULL_HANDLE,
         .colorFormat = info.colorFormat,
         .depthFormat = info.depthFormat,
@@ -109,7 +110,9 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
 }
 
 void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& params) noexcept {
-    if (!m_opaquePipeline || params.screenExtent.width == 0 || params.screenExtent.height == 0) {
+    if (!m_opaquePipeline ||
+        params.indirectBuffer == VK_NULL_HANDLE ||
+        params.screenExtent.width == 0 || params.screenExtent.height == 0) {
         return;
     }
 
@@ -204,31 +207,29 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     constexpr VkShaderStageFlags k_PushStages =
-        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-    // 1. Opaque Pass: [0 .. opaqueMeshletCount)
+    // 1. Opaque Direct Mesh Pass
     if (params.opaqueMeshletCount > 0u) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaquePipeline->GetHandle());
 
         MeshletPushConstants opaquePC = params.pushConstants;
-        opaquePC.meshletOffset = 0u;
-        opaquePC.meshletCount = params.opaqueMeshletCount;
+        opaquePC.counterSlot = (opaquePC.isPhase2 != 0u) ? 3u : 0u;
+        opaquePC.isMaskPass = 0u;
         vkCmdPushConstants(
             cmd, m_opaquePipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &opaquePC
         );
 
-        vkCmdDrawMeshTasksIndirectCountEXT(
+        vkCmdDrawMeshTasksIndirectEXT(
             cmd,
             params.indirectBuffer,
             params.opaqueIndirectOffset,
-            params.countBuffer,
-            params.opaqueCountOffset,
             1u,
             params.stride
         );
     }
 
-    // 2. Alpha-Mask Pass: [opaqueMeshletCount .. opaqueMeshletCount + maskMeshletCount)
+    // 2. Alpha-Mask Direct Mesh Pass
     if (params.maskMeshletCount > 0u && m_maskPipeline) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_maskPipeline->GetHandle());
 
@@ -246,18 +247,16 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
         }
 
         MeshletPushConstants maskPC = params.pushConstants;
-        maskPC.meshletOffset = params.opaqueMeshletCount;
-        maskPC.meshletCount = params.maskMeshletCount;
+        maskPC.counterSlot = (maskPC.isPhase2 != 0u) ? 4u : 1u;
+        maskPC.isMaskPass = 1u;
         vkCmdPushConstants(
             cmd, m_maskPipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &maskPC
         );
 
-        vkCmdDrawMeshTasksIndirectCountEXT(
+        vkCmdDrawMeshTasksIndirectEXT(
             cmd,
             params.indirectBuffer,
             params.maskIndirectOffset,
-            params.countBuffer,
-            params.maskCountOffset,
             1u,
             params.stride
         );

@@ -37,9 +37,10 @@ struct SyntheticTriangleScene {
     std::unique_ptr<vpx::rhi::Buffer> materials;
     std::unique_ptr<vpx::rhi::Buffer> cullingParams;
     std::unique_ptr<vpx::rhi::Buffer> cullingOutputs;
+    std::unique_ptr<vpx::rhi::Buffer> cullCounters;
+    std::unique_ptr<vpx::rhi::Buffer> visibleOpaqueIds;
     std::unique_ptr<vpx::rhi::Buffer> frameUniforms;
     std::unique_ptr<vpx::rhi::Buffer> indirectBuffer;
-    std::unique_ptr<vpx::rhi::Buffer> countBuffer;
 
     [[nodiscard]] static std::unique_ptr<vpx::rhi::Buffer> MakeUploadBda(
         const vpx::rhi::Context& ctx,
@@ -100,8 +101,9 @@ struct SyntheticTriangleScene {
 
     vpx::renderer::GpuCullingParams cullParams{};
     vpx::renderer::GpuCullingOutputs cullOut{};
+    const vpx::renderer::GpuCullCounters counters{ .phase1VisibleOpaque = 1u };
+    const uint32_t visibleId0 = 0u;
     const VkDrawMeshTasksIndirectCommandEXT cmd{ .groupCountX = 1u, .groupCountY = 1u, .groupCountZ = 1u };
-    const uint32_t count = 1u;
 
     s.positions = SyntheticTriangleScene::MakeUploadBda(ctx, pos.data(), sizeof(pos), 0u, "VisTest_Pos");
     s.attributes = SyntheticTriangleScene::MakeUploadBda(ctx, attrs.data(), sizeof(attrs), 0u, "VisTest_Attr");
@@ -112,11 +114,12 @@ struct SyntheticTriangleScene {
     s.materials = SyntheticTriangleScene::MakeUploadBda(ctx, &mat, sizeof(mat), 0u, "VisTest_Mat");
     s.cullingParams = SyntheticTriangleScene::MakeUploadBda(ctx, &cullParams, sizeof(cullParams), 0u, "VisTest_CullParams");
     s.cullingOutputs = SyntheticTriangleScene::MakeUploadBda(ctx, &cullOut, sizeof(cullOut), 0u, "VisTest_CullOut");
+    s.cullCounters = SyntheticTriangleScene::MakeUploadBda(ctx, &counters, sizeof(counters), 0u, "VisTest_CullCounters");
+    s.visibleOpaqueIds = SyntheticTriangleScene::MakeUploadBda(ctx, &visibleId0, sizeof(visibleId0), 0u, "VisTest_VisibleIds");
     s.indirectBuffer = SyntheticTriangleScene::MakeUploadBda(ctx, &cmd, sizeof(cmd), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "VisTest_Indirect");
-    s.countBuffer = SyntheticTriangleScene::MakeUploadBda(ctx, &count, sizeof(count), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "VisTest_Count");
     if (!s.positions || !s.attributes || !s.meshlets || !s.meshletVertices ||
         !s.meshletTriangles || !s.meshletBounds || !s.materials || !s.cullingParams ||
-        !s.cullingOutputs || !s.indirectBuffer || !s.countBuffer) {
+        !s.cullingOutputs || !s.cullCounters || !s.visibleOpaqueIds || !s.indirectBuffer) {
         return {};
     }
 
@@ -134,6 +137,7 @@ struct SyntheticTriangleScene {
     frame.materialsAddr = s.materials->GetDeviceAddress();
     frame.cullingParamsAddr = s.cullingParams->GetDeviceAddress();
     frame.cullingOutputAddr = s.cullingOutputs->GetDeviceAddress();
+    frame.visibleOpaqueIdsAddr = s.visibleOpaqueIds->GetDeviceAddress();
     frame.dfgLutTexIdx = dfgLutIdx;
     frame.debugMode = debugMode;
     frame.totalMeshlets = 1u;
@@ -172,7 +176,6 @@ TEST_F(GpuTest, SingleScreenAlignedTriangleWritesBitExactVisBufferIds) {
 
     const std::filesystem::path shaderDir(VPX_SHADER_DIR);
     auto passRes = vpx::renderer::VisibilityPass::Create(*m_ctx, vpx::renderer::VisibilityPassCreateInfo{
-        .taskShaderPath = shaderDir / "meshlet.task.spv",
         .meshShaderPath = shaderDir / "meshlet.mesh.spv",
         .fragmentShaderPath = shaderDir / "meshlet.frag.spv",
         .maskMeshShaderPath = shaderDir / "meshlet_mask.mesh.spv",
@@ -184,32 +187,6 @@ TEST_F(GpuTest, SingleScreenAlignedTriangleWritesBitExactVisBufferIds) {
     auto& pass = *passRes.value();
 
     ASSERT_TRUE(GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
-        const VkImageMemoryBarrier2 depthBarrier{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-            .srcAccessMask = 0u,
-            .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
-            .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = depth.GetHandle(),
-            .subresourceRange = {
-                .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                .baseMipLevel = 0u,
-                .levelCount = 1u,
-                .baseArrayLayer = 0u,
-                .layerCount = 1u
-            }
-        };
-        const VkDependencyInfo dep{
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .imageMemoryBarrierCount = 1u,
-            .pImageMemoryBarriers = &depthBarrier
-        };
-        vkCmdPipelineBarrier2(cmd, &dep);
-
         const vpx::renderer::VisibilityPassParams params{
             .visibilityBuffer = visBuf,
             .depthImage = depth.GetHandle(),
@@ -218,18 +195,16 @@ TEST_F(GpuTest, SingleScreenAlignedTriangleWritesBitExactVisBufferIds) {
             .bindlessDescriptorSet = heap.GetDescriptorSet(),
             .pushConstants = vpx::renderer::MeshletPushConstants{
                 .frameUniformsAddr = scene.frameUniforms->GetDeviceAddress(),
-                .meshletOffset = 0u,
-                .meshletCount = 1u,
-                .cullingFlags = 0u
+                .cullCountersAddr = scene.cullCounters->GetDeviceAddress(),
+                .counterSlot = 0u,
+                .isMaskPass = 0u,
+                .isPhase2 = 0u
             },
             .opaqueMeshletCount = 1u,
             .maskMeshletCount = 0u,
             .indirectBuffer = scene.indirectBuffer->GetHandle(),
             .opaqueIndirectOffset = 0u,
-            .maskIndirectOffset = 0u,
-            .countBuffer = scene.countBuffer->GetHandle(),
-            .opaqueCountOffset = 0u,
-            .maskCountOffset = 0u
+            .maskIndirectOffset = 0u
         };
         pass.Execute(cmd, params);
     }));

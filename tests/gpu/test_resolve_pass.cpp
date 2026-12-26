@@ -99,8 +99,9 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
 
     vpx::renderer::GpuCullingParams cullParams{};
     vpx::renderer::GpuCullingOutputs cullOut{};
+    const vpx::renderer::GpuCullCounters counters{ .phase1VisibleOpaque = 1u };
+    const uint32_t visibleId0 = 0u;
     const VkDrawMeshTasksIndirectCommandEXT drawCmd{ .groupCountX = 1u, .groupCountY = 1u, .groupCountZ = 1u };
-    const uint32_t drawCount = 1u;
 
     auto posBuf = UploadBda(*m_ctx, pos.data(), sizeof(pos), 0u, "ResTest_Pos");
     auto attrBuf = UploadBda(*m_ctx, attrs.data(), sizeof(attrs), 0u, "ResTest_Attr");
@@ -111,9 +112,10 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
     auto matBuf = UploadBda(*m_ctx, &mat, sizeof(mat), 0u, "ResTest_Mat");
     auto cpBuf = UploadBda(*m_ctx, &cullParams, sizeof(cullParams), 0u, "ResTest_CullParams");
     auto coBuf = UploadBda(*m_ctx, &cullOut, sizeof(cullOut), 0u, "ResTest_CullOut");
+    auto ccBuf = UploadBda(*m_ctx, &counters, sizeof(counters), 0u, "ResTest_CullCounters");
+    auto visIdBuf = UploadBda(*m_ctx, &visibleId0, sizeof(visibleId0), 0u, "ResTest_VisIds");
     auto indBuf = UploadBda(*m_ctx, &drawCmd, sizeof(drawCmd), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "ResTest_Ind");
-    auto cntBuf = UploadBda(*m_ctx, &drawCount, sizeof(drawCount), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "ResTest_Cnt");
-    ASSERT_TRUE(posBuf && attrBuf && mBuf && mvBuf && mtBuf && mbBuf && matBuf && cpBuf && coBuf && indBuf && cntBuf);
+    ASSERT_TRUE(posBuf && attrBuf && mBuf && mvBuf && mtBuf && mbBuf && matBuf && cpBuf && coBuf && ccBuf && visIdBuf && indBuf);
 
     vpx::renderer::GpuFrameUniforms frame{};
     frame.viewProj = glm::mat4(1.0f);
@@ -131,6 +133,7 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
     frame.materialsAddr = matBuf->GetDeviceAddress();
     frame.cullingParamsAddr = cpBuf->GetDeviceAddress();
     frame.cullingOutputAddr = coBuf->GetDeviceAddress();
+    frame.visibleOpaqueIdsAddr = visIdBuf->GetDeviceAddress();
     frame.dfgLutTexIdx = dfgRes->handle.GetIndex();
     frame.totalMeshlets = 1u;
     frame.opaqueMeshletCount = 1u;
@@ -158,7 +161,6 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
     ASSERT_TRUE(depthRes.has_value());
 
     auto visPassRes = vpx::renderer::VisibilityPass::Create(*m_ctx, vpx::renderer::VisibilityPassCreateInfo{
-        .taskShaderPath = shaderDir / "meshlet.task.spv",
         .meshShaderPath = shaderDir / "meshlet.mesh.spv",
         .fragmentShaderPath = shaderDir / "meshlet.frag.spv",
         .maskMeshShaderPath = shaderDir / "meshlet_mask.mesh.spv",
@@ -175,25 +177,10 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
     });
     ASSERT_TRUE(resolvePassRes.has_value());
 
-    bool depthInitialized = false;
     auto runResolveMode = [&](uint32_t mode) -> std::vector<glm::vec4> {
         frame.debugMode = mode;
         frameBuf->Upload(&frame, sizeof(frame));
         const bool ok = GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
-            if (!depthInitialized) {
-                vpx::rhi::CmdImageBarrier(
-                    cmd,
-                    depthRes.value()->GetHandle(),
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                    VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                    VK_ACCESS_2_NONE,
-                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
-                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    { .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .baseMipLevel = 0u, .levelCount = 1u, .baseArrayLayer = 0u, .layerCount = 1u }
-                );
-                depthInitialized = true;
-            }
             visPassRes.value()->Execute(cmd, vpx::renderer::VisibilityPassParams{
                 .visibilityBuffer = visBuf,
                 .depthImage = depthRes.value()->GetHandle(),
@@ -202,14 +189,16 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
                 .bindlessDescriptorSet = heap.GetDescriptorSet(),
                 .pushConstants = {
                     .frameUniformsAddr = frameBuf->GetDeviceAddress(),
-                    .meshletOffset = 0u,
-                    .meshletCount = 1u,
-                    .cullingFlags = 0u
+                    .cullCountersAddr = ccBuf->GetDeviceAddress(),
+                    .counterSlot = 0u,
+                    .isMaskPass = 0u,
+                    .isPhase2 = 0u
                 },
                 .opaqueMeshletCount = 1u,
                 .maskMeshletCount = 0u,
                 .indirectBuffer = indBuf->GetHandle(),
-                .countBuffer = cntBuf->GetHandle()
+                .opaqueIndirectOffset = 0u,
+                .maskIndirectOffset = 0u
             });
             resolvePassRes.value()->Execute(cmd, vpx::renderer::ResolvePassParams{
                 .visibilityBuffer = visBuf,

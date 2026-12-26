@@ -2,14 +2,6 @@
 import common.gpu_types;
 import common.bindless;
 
-struct MeshletPushConstants {
-    uint64_t frameUniformsAddr;
-    uint meshletOffset;
-    uint meshletCount;
-    uint cullingFlags;
-    uint _pad;
-};
-
 [[vk::push_constant]]
 MeshletPushConstants pushConstants;
 

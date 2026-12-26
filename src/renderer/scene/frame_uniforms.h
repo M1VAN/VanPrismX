@@ -7,6 +7,12 @@
 
 namespace vpx::renderer {
 
+// Bit flags for GpuFrameUniforms::hizFlags
+inline constexpr uint32_t k_HiZFlagEnableHiZ      = 1u << 0;
+inline constexpr uint32_t k_HiZFlagEnableTwoPhase = 1u << 1;
+inline constexpr uint32_t k_HiZFlagHistoryValid   = 1u << 2;
+inline constexpr uint32_t k_HiZFlagIsPhase2       = 1u << 3;
+
 // Ring-buffered per-frame uniform block (256-byte aligned slots in Upload BDA buffer)
 struct alignas(16) GpuFrameUniforms {
     glm::mat4 viewProj{ 1.0f };                                // Offset 0
@@ -39,14 +45,32 @@ struct alignas(16) GpuFrameUniforms {
     uint32_t maskMeshletCount = 0;
     float time = 0.0f;
 
-    uint32_t _pad[2]{ 0, 0 };                                  // Offset 456..463 -> 464 bytes (16-byte aligned)
+    uint32_t _pad0 = 0;                                        // Offset 456
+    uint32_t _pad1 = 0;                                        // Offset 460
+
+    // Hi-Z & Compute Culling state (Offset 464..735)
+    glm::mat4 view{ 1.0f };                                    // Offset 464
+    glm::mat4 prevView{ 1.0f };                                // Offset 528
+    glm::mat4 prevViewProj{ 1.0f };                            // Offset 592
+    glm::vec4 projParams{ 0.0f };                              // Offset 656 (P00, P11, zNear, zFar)
+    glm::vec4 prevProjParams{ 0.0f };                          // Offset 672 (prevP00, prevP11, prevZNear, prevZFar)
+    glm::uvec4 hizParams{ 0u };                                // Offset 688 (hizWidth, hizHeight, mipCount, hizTexIdx)
+    uint64_t visibleOpaqueIdsAddr = 0;                         // Offset 704
+    uint64_t visibleMaskIdsAddr = 0;                           // Offset 712
+    uint64_t phase2CandidatesAddr = 0;                         // Offset 720
+    uint32_t hizFlags = 0;                                     // Offset 728
+    uint32_t _pad2 = 0;                                        // Offset 732 -> 736 bytes (16-byte aligned)
 };
 
-static_assert(sizeof(GpuFrameUniforms) == 464, "GpuFrameUniforms must be 464 bytes");
+static_assert(sizeof(GpuFrameUniforms) == 736, "GpuFrameUniforms must be 736 bytes");
 static_assert(offsetof(GpuFrameUniforms, vertexPositionsAddr) == 352, "GpuFrameUniforms BDA offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, dfgLutTexIdx) == 424, "GpuFrameUniforms metadata offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, view) == 464, "GpuFrameUniforms view offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, hizParams) == 688, "GpuFrameUniforms hizParams offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, visibleOpaqueIdsAddr) == 704, "GpuFrameUniforms visibleOpaqueIdsAddr offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, hizFlags) == 728, "GpuFrameUniforms hizFlags offset mismatch");
 
-constexpr size_t k_FrameUniformsSlotStride = 512; // >= 256 B alignment for ring-buffered slots
+constexpr size_t k_FrameUniformsSlotStride = 768; // 3 * 256 B alignment for ring-buffered slots
 static_assert(k_FrameUniformsSlotStride >= sizeof(GpuFrameUniforms), "Slot stride must fit GpuFrameUniforms");
 
 } // namespace vpx::renderer

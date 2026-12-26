@@ -8,6 +8,13 @@ public static const uint k_MaterialFlagNormalMapIsBC5 = 1u << 3;
 public static const uint k_MeshletFlagAlphaMask       = 1u << 0;
 public static const uint k_MeshletFlagDoubleSided     = 1u << 1;
 
+public static const uint k_HiZFlagEnableHiZ           = 1u << 0;
+public static const uint k_HiZFlagEnableTwoPhase      = 1u << 1;
+public static const uint k_HiZFlagHistoryValid        = 1u << 2;
+public static const uint k_HiZFlagIsPhase2            = 1u << 3;
+
+public static const uint k_MaxMeshWorkGroupCountX     = 65535u;
+
 public struct VertexPosition {
     public float3 position;
 };
@@ -50,7 +57,7 @@ public struct GpuMaterial {
     public uint flags;
 };
 
-// 464-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h)
+// 736-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h)
 public struct GpuFrameUniforms {
     public float4x4 viewProj;
     public float4x4 invViewProj;
@@ -82,4 +89,54 @@ public struct GpuFrameUniforms {
 
     public uint _pad0;
     public uint _pad1;
+
+    public float4x4 view;
+    public float4x4 prevView;
+    public float4x4 prevViewProj;
+    public float4 projParams;
+    public float4 prevProjParams;
+    public uint4 hizParams;
+    public uint64_t visibleOpaqueIdsAddr;
+    public uint64_t visibleMaskIdsAddr;
+    public uint64_t phase2CandidatesAddr;
+    public uint hizFlags;
+    public uint _pad2;
+};
+
+// 32-byte GPU-only atomic counters shared between Compute Culler, Finalize, and Direct Mesh Shaders
+public struct GpuCullCounters {
+    public uint phase1VisibleOpaque;  // Slot 0
+    public uint phase1VisibleMask;    // Slot 1
+    public uint phase2CandidateCount; // Slot 2
+    public uint phase2VisibleOpaque;  // Slot 3
+    public uint phase2VisibleMask;    // Slot 4
+    public uint _pad0;
+    public uint _pad1;
+    public uint _pad2;
+};
+
+public struct MeshletBounds {
+    public float3 center;
+    public float radius;
+    public float3 coneAxis;
+    public float coneCutoff;
+};
+
+public struct GpuCullingParams {
+    public float4 frustumPlanes[6];
+    public float4 cameraPos;
+    public float4 _pad;
+};
+
+public struct GpuCullingOutputs {
+    public uint visibleMeshlets;
+};
+
+public struct MeshletPushConstants {
+    public uint64_t frameUniformsAddr;
+    public uint64_t cullCountersAddr;
+    public uint counterSlot; // GpuCullCounters index: 0=P1 Opaque, 1=P1 Mask, 3=P2 Opaque, 4=P2 Mask
+    public uint isMaskPass;  // 0=visibleOpaqueIdsAddr, 1=visibleMaskIdsAddr
+    public uint isPhase2;    // 0=Phase 1, 1=Phase 2
+    public uint _pad;
 };
