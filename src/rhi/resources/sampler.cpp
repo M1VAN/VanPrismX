@@ -5,6 +5,7 @@
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
+#include <bit>
 #include <string>
 
 namespace vpx::rhi {
@@ -77,6 +78,24 @@ std::expected<void, SamplerError> Sampler::InitInternal(const SamplerCreateInfo&
         .unnormalizedCoordinates = VK_FALSE
     };
 
+    VkSamplerReductionModeCreateInfo reductionInfo{
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO,
+        .pNext = nullptr,
+        .reductionMode = info.reductionMode
+    };
+    if (info.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE) {
+        if (!m_context->GetGpuInfo().samplerFilterMinmax) {
+            // VUID-VkSamplerCreateInfo-pNext-06726: samplerFilterMinmax must be enabled
+            VPX_LOG_ERROR(RHI, "Sampler '{}' requested reduction mode {} without samplerFilterMinmax",
+                          info.debugName, static_cast<uint32_t>(info.reductionMode));
+            return std::unexpected(SamplerError::CreationFailed);
+        }
+        samplerInfo.pNext = &reductionInfo;
+        // MIN/MAX reduction cannot be combined with anisotropic filtering
+        samplerInfo.anisotropyEnable = VK_FALSE;
+        samplerInfo.maxAnisotropy = 1.0f;
+    }
+
     VkResult res = vkCreateSampler(m_context->GetDevice(), &samplerInfo, nullptr, &m_sampler);
     VPX_VK_CHECK(res, "vkCreateSampler");
     if (res != VK_SUCCESS) {
@@ -90,7 +109,7 @@ std::expected<void, SamplerError> Sampler::InitInternal(const SamplerCreateInfo&
         VkDebugUtilsObjectNameInfoEXT nameInfo{
             .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
             .objectType = VK_OBJECT_TYPE_SAMPLER,
-            .objectHandle = reinterpret_cast<uint64_t>(m_sampler),
+            .objectHandle = std::bit_cast<uint64_t>(m_sampler),
             .pObjectName = nameStr.c_str()
         };
         vkSetDebugUtilsObjectNameEXT(m_context->GetDevice(), &nameInfo);

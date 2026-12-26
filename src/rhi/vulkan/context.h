@@ -68,7 +68,11 @@ struct GpuDeviceInfo {
     VkDeviceSize optimalBufferCopyOffsetAlignment{16};
     uint32_t maxBindlessTextures{0};
     uint32_t maxBindlessSamplers{0};
+    uint32_t maxMeshWorkGroupCountX{65535};
     bool textureCompressionBC{false};
+    bool samplerFilterMinmax{false};
+    bool r32FloatFilterMinmax{false};
+    bool quadOperationsInAllStages{false};
 };
 
 class Context final {

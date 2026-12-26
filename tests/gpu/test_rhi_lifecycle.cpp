@@ -1,6 +1,7 @@
 #include "gpu_test_env.h"
 #include "gpu_test_harness.h"
 
+#include "renderer/targets/hiz_pyramid.h"
 #include "rhi/pipeline/bindless_heap.h"
 #include "rhi/resources/buffer.h"
 #include "rhi/resources/image.h"
@@ -144,6 +145,73 @@ TEST_F(GpuTest, BindlessHeapFallbacksAndSlotRecycling) {
     const uint64_t retire2 = vpx::test::GpuTestEnvironment::NextTimelineValue();
     heap.ScheduleDestroy(h2, std::move(img2), retire2);
     heap.CollectGarbage(retire2);
+}
+
+TEST_F(GpuTest, HiZPyramidCreatesFloorPotMipChainAndResizes) {
+    auto heapRes = vpx::rhi::BindlessHeap::Create(*m_ctx);
+    ASSERT_TRUE(heapRes.has_value());
+    auto& heap = *heapRes.value();
+
+    auto hizRes = vpx::renderer::HiZPyramid::Create(*m_ctx, heap, vpx::renderer::HiZPyramidCreateInfo{
+        .screenWidth = 1280u,
+        .screenHeight = 720u,
+        .debugName = "GpuTest_HiZPyramid"
+    });
+    ASSERT_TRUE(hizRes.has_value());
+    auto& hiz = *hizRes.value();
+
+    EXPECT_EQ(hiz.GetExtent().width, 1024u);
+    EXPECT_EQ(hiz.GetExtent().height, 512u);
+    EXPECT_EQ(hiz.GetMipCount(), 11u);
+    EXPECT_NE(hiz.GetImage(), VK_NULL_HANDLE);
+    EXPECT_NE(hiz.GetFullView(), VK_NULL_HANDLE);
+    EXPECT_TRUE(hiz.GetBindlessHandle().IsValid());
+    for (uint32_t m = 0; m < hiz.GetMipCount(); ++m) {
+        EXPECT_NE(hiz.GetMipView(m), VK_NULL_HANDLE) << "Missing mip view " << m;
+    }
+    EXPECT_EQ(hiz.GetMipExtent(10u).width, 1u);
+    EXPECT_EQ(hiz.GetMipExtent(10u).height, 1u);
+
+    // 1920x1080 -> Floor-POT 1024x1024 (1024 <= 1080 < 2048), 11 mips
+    ASSERT_TRUE(hiz.Resize(1920u, 1080u).has_value());
+    EXPECT_EQ(hiz.GetExtent().width, 1024u);
+    EXPECT_EQ(hiz.GetExtent().height, 1024u);
+    EXPECT_EQ(hiz.GetMipCount(), 11u);
+
+    // Regression: resizing while another texture sits in pendingDeletes (timeline > 0)
+    // must immediately recycle HiZPyramid's slot without breaking FIFO order.
+    auto dummyImgRes = vpx::rhi::Image::Create(vpx::rhi::ImageCreateInfo{
+        .context = m_ctx,
+        .width = 4u,
+        .height = 4u,
+        .mipLevels = 1u,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
+        .debugName = "GpuTest_DummyInFlight"
+    });
+    ASSERT_TRUE(dummyImgRes.has_value());
+    auto dummyHandleRes = heap.RegisterTexture(dummyImgRes.value()->GetView());
+    ASSERT_TRUE(dummyHandleRes.has_value());
+    const uint64_t futureTimeline = vpx::test::GpuTestEnvironment::NextTimelineValue() + 100u;
+    heap.ScheduleDestroy(dummyHandleRes.value(), std::move(dummyImgRes.value()), futureTimeline);
+
+    const uint32_t oldHizIndex = hiz.GetBindlessIndex();
+    const uint32_t oldHizGen = hiz.GetBindlessHandle().GetGeneration();
+
+    // 3x5 -> Floor-POT 2x4, 3 mips (2x4 -> 1x2 -> 1x1)
+    ASSERT_TRUE(hiz.Resize(3u, 5u).has_value());
+    EXPECT_EQ(hiz.GetExtent().width, 2u);
+    EXPECT_EQ(hiz.GetExtent().height, 4u);
+    EXPECT_EQ(hiz.GetMipCount(), 3u);
+    EXPECT_TRUE(hiz.GetBindlessHandle().IsValid());
+    EXPECT_EQ(hiz.GetBindlessIndex(), oldHizIndex);
+    EXPECT_GT(hiz.GetBindlessHandle().GetGeneration(), oldHizGen);
+    for (uint32_t m = 0; m < hiz.GetMipCount(); ++m) {
+        EXPECT_NE(hiz.GetMipView(m), VK_NULL_HANDLE) << "Missing resized mip view " << m;
+    }
+
+    // Drain the dummy in-flight entry cleanly before teardown
+    heap.CollectGarbage(futureTimeline);
 }
 
 } // namespace

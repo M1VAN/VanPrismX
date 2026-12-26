@@ -29,6 +29,7 @@ struct SamplerCreateInfo {
     float maxAnisotropy = 16.0f;
     float minLod = 0.0f;
     float maxLod = VK_LOD_CLAMP_NONE;
+    VkSamplerReductionMode reductionMode = VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE;
     std::string_view debugName = "VulkanSampler";
 };
 

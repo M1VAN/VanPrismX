@@ -261,6 +261,7 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
 }
 
 std::expected<void, BindlessError> BindlessHeap::CreateSamplers() noexcept {
+    const bool hasMinmax = m_context->GetGpuInfo().r32FloatFilterMinmax;
     const std::array<SamplerCreateInfo, static_cast<size_t>(SamplerPreset::Count)> infos = {{
         { .context = m_context, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
           .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
@@ -281,7 +282,17 @@ std::expected<void, BindlessError> BindlessHeap::CreateSamplers() noexcept {
         { .context = m_context, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
           .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
           .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-          .maxAnisotropy = 1.0f, .maxLod = 0.0f, .debugName = "Sampler_LinearClampNoMips" }
+          .maxAnisotropy = 1.0f, .maxLod = 0.0f, .debugName = "Sampler_LinearClampNoMips" },
+        { .context = m_context,
+          .magFilter = hasMinmax ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+          .minFilter = hasMinmax ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+          .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+          .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+          .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+          .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+          .maxAnisotropy = 1.0f,
+          .reductionMode = hasMinmax ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
+          .debugName = "Sampler_MinReductionClamp" }
     }};
 
     std::array<VkDescriptorImageInfo, static_cast<size_t>(SamplerPreset::Count)> imageInfos{};
@@ -653,6 +664,31 @@ void BindlessHeap::ScheduleDestroy(
         .image = std::move(ownedImage),
         .retirementTimeline = retirementTimeline
     });
+}
+
+void BindlessHeap::UnregisterImmediate(TextureHandle handle) noexcept {
+    if (!m_alloc || !handle.IsValid()) {
+        return;
+    }
+
+    const uint32_t idx = handle.GetIndex();
+    const uint32_t gen = handle.GetGeneration();
+    const bool isCubemap = handle.IsCubemap();
+
+    std::lock_guard<std::mutex> lock(m_alloc->mutex);
+    if (!isCubemap && idx < static_cast<uint32_t>(FallbackTextureSlot::Count)) {
+        return; // Permanent fallback slots are never freed
+    }
+    auto& generations = isCubemap ? m_alloc->cubemapGenerations : m_alloc->textureGenerations;
+    if (idx >= generations.size() || (generations[idx] & TextureHandle::k_GenerationMask) != gen) {
+        return; // Stale or already-freed handle
+    }
+    ++generations[idx];
+    if (isCubemap) {
+        m_alloc->freeCubemapIndices.push_back(idx);
+    } else {
+        m_alloc->freeTextureIndices.push_back(idx);
+    }
 }
 
 void BindlessHeap::CollectGarbage(uint64_t completedTimeline) noexcept {

@@ -406,8 +406,17 @@ bool Context::SelectPhysicalDevice() noexcept {
         m_physicalDevice = selectedDevice;
         m_queueFamilies = selectedIndices;
 
+        VkPhysicalDeviceSubgroupProperties subgroupProps{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+            .pNext = nullptr
+        };
+        VkPhysicalDeviceMeshShaderPropertiesEXT meshProps{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
+            .pNext = &subgroupProps
+        };
         VkPhysicalDeviceDescriptorIndexingProperties indexingProps{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
+            .pNext = &meshProps
         };
         VkPhysicalDeviceProperties2 props2{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
@@ -415,8 +424,25 @@ bool Context::SelectPhysicalDevice() noexcept {
         };
         vkGetPhysicalDeviceProperties2(m_physicalDevice, &props2);
 
-        VkPhysicalDeviceFeatures supportedFeatures{};
-        vkGetPhysicalDeviceFeatures(m_physicalDevice, &supportedFeatures);
+        VkPhysicalDeviceVulkan12Features supported12{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+            .pNext = nullptr
+        };
+        VkPhysicalDeviceFeatures2 features2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            .pNext = &supported12
+        };
+        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &features2);
+
+        VkFormatProperties3 fmtProps3{
+            .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
+            .pNext = nullptr
+        };
+        VkFormatProperties2 fmtProps2{
+            .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+            .pNext = &fmtProps3
+        };
+        vkGetPhysicalDeviceFormatProperties2(m_physicalDevice, VK_FORMAT_R32_SFLOAT, &fmtProps2);
 
         VkPhysicalDeviceMemoryProperties memProps;
         vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &memProps);
@@ -437,6 +463,15 @@ bool Context::SelectPhysicalDevice() noexcept {
             indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages
         );
 
+        const bool hasSamplerFilterMinmax = (supported12.samplerFilterMinmax == VK_TRUE);
+        const VkFormatFeatureFlags2 requiredMinmaxFlags =
+            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_MINMAX_BIT |
+            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const bool hasR32FloatMinmax = hasSamplerFilterMinmax &&
+            ((fmtProps3.optimalTilingFeatures & requiredMinmaxFlags) == requiredMinmaxFlags);
+        const bool hasQuadAllStages = (subgroupProps.quadOperationsInAllStages == VK_TRUE) &&
+            ((subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0);
+
         m_gpuInfo = GpuDeviceInfo{
             .name = props2.properties.deviceName,
             .deviceType = props2.properties.deviceType,
@@ -455,18 +490,25 @@ bool Context::SelectPhysicalDevice() noexcept {
                     indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers
                 )
             ),
-            .textureCompressionBC = (supportedFeatures.textureCompressionBC == VK_TRUE)
+            .maxMeshWorkGroupCountX = meshProps.maxMeshWorkGroupCount[0],
+            .textureCompressionBC = (features2.features.textureCompressionBC == VK_TRUE),
+            .samplerFilterMinmax = hasSamplerFilterMinmax,
+            .r32FloatFilterMinmax = hasR32FloatMinmax,
+            .quadOperationsInAllStages = hasQuadAllStages
         };
 
         double vramGB = static_cast<double>(maxVram) / (1024.0 * 1024.0 * 1024.0);
-        VPX_LOG_INFO(RHI, "Selected GPU: {} (VRAM: {:.2f} GB) [Driver: {}.{}.{}] (Bindless: {}/{} tex/samp, BCn: {})",
+        VPX_LOG_INFO(RHI, "Selected GPU: {} (VRAM: {:.2f} GB) [Driver: {}.{}.{}] (Bindless: {}/{} tex/samp, BCn: {}, MinmaxR32F: {}, QuadAll: {}, MaxMeshWG.x: {})",
                      m_gpuInfo.name, vramGB,
                      VK_VERSION_MAJOR(m_gpuInfo.driverVersion),
                      VK_VERSION_MINOR(m_gpuInfo.driverVersion),
                      VK_VERSION_PATCH(m_gpuInfo.driverVersion),
                      m_gpuInfo.maxBindlessTextures,
                      m_gpuInfo.maxBindlessSamplers,
-                     m_gpuInfo.textureCompressionBC ? "ON" : "OFF");
+                     m_gpuInfo.textureCompressionBC ? "ON" : "OFF",
+                     m_gpuInfo.r32FloatFilterMinmax ? "ON" : "OFF",
+                     m_gpuInfo.quadOperationsInAllStages ? "ON" : "OFF",
+                     m_gpuInfo.maxMeshWorkGroupCountX);
         return true;
     }
 
@@ -523,6 +565,7 @@ bool Context::CreateLogicalDevice() noexcept {
         .descriptorBindingUpdateUnusedWhilePending = VK_TRUE,
         .descriptorBindingPartiallyBound = VK_TRUE,
         .runtimeDescriptorArray = VK_TRUE,
+        .samplerFilterMinmax = m_gpuInfo.samplerFilterMinmax ? VK_TRUE : VK_FALSE,
         .scalarBlockLayout = VK_TRUE, // scalar struct layout
         .timelineSemaphore = VK_TRUE,
         .bufferDeviceAddress = VK_TRUE
