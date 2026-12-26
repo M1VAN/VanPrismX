@@ -1,4 +1,5 @@
 #include "core/geometry.h"
+#include "renderer/passes/hiz_pass.h"
 #include "renderer/passes/resolve_pass.h"
 #include "renderer/passes/visibility_pass.h"
 #include "renderer/scene/frame_uniforms.h"
@@ -97,9 +98,17 @@ static_assert(offsetof(vpx::renderer::MeshletPushConstants, cullingFlags) == 16u
 static_assert(offsetof(vpx::renderer::MeshletPushConstants, _pad) == 20u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::ResolvePushConstants>);
-static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 16u);
+static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 32u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, frameUniformsAddr) == 0u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, screenExtent) == 8u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizTexIdx) == 16u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizMipPreview) == 20u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizExtent) == 24u);
+
+static_assert(std::is_trivially_copyable_v<vpx::renderer::HiZPassPushConstants>);
+static_assert(sizeof(vpx::renderer::HiZPassPushConstants) == 16u);
+static_assert(offsetof(vpx::renderer::HiZPassPushConstants, srcExtent) == 0u);
+static_assert(offsetof(vpx::renderer::HiZPassPushConstants, dstExtent) == 8u);
 
 TEST(AbiLayoutTest, GpuStructsMatchScalarLayout) {
     EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 464u);

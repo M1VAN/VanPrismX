@@ -270,11 +270,24 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
                 "ORM (AO/Rough/Metal)",
                 "Mip-LOD Heatmap",
                 "Tangent Frame",
-                "White Furnace"
+                "White Furnace",
+                "Hi-Z Mip Preview"
             };
             int currentDebug = static_cast<int>(renderInfo->debugMode);
             if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
                 renderInfo->debugMode = static_cast<uint32_t>(currentDebug);
+            }
+
+            if (renderInfo->debugMode == 9u && renderInfo->hizMipCount > 0u) {
+                const int maxMip = static_cast<int>(renderInfo->hizMipCount - 1u);
+                if (renderInfo->hizMipPreview < 0) {
+                    renderInfo->hizMipPreview = 0;
+                } else if (renderInfo->hizMipPreview > maxMip) {
+                    renderInfo->hizMipPreview = maxMip;
+                }
+                ImGui::SliderInt("Hi-Z Preview Mip", &renderInfo->hizMipPreview, 0, maxMip);
+            } else {
+                renderInfo->hizMipPreview = -1;
             }
 
             const char* toneMappers[] = { "Khronos PBR Neutral", "AgX", "ACES" };

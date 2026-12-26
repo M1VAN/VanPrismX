@@ -71,7 +71,9 @@ public:
     [[nodiscard]] uint32_t GetHeight() const noexcept { return m_extent.height; }
     [[nodiscard]] uint32_t GetMipCount() const noexcept { return m_mipCount; }
     [[nodiscard]] rhi::TextureHandle GetBindlessHandle() const noexcept { return m_bindlessHandle; }
-    [[nodiscard]] uint32_t GetBindlessIndex() const noexcept { return m_bindlessHandle.GetIndex(); }
+    [[nodiscard]] uint32_t GetBindlessIndex() const noexcept {
+        return m_bindlessHandle.IsValid() ? m_bindlessHandle.GetIndex() : 0u;
+    }
 
 private:
     [[nodiscard]] std::expected<void, HiZPyramidError> CreateInternal() noexcept;

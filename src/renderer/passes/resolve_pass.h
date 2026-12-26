@@ -33,14 +33,20 @@ struct ResolvePassParams {
     VkDescriptorSet bindlessDescriptorSet = VK_NULL_HANDLE;
     VkDeviceAddress frameUniformsAddress = 0;
     VkExtent2D screenExtent{ 0, 0 };
+    uint32_t hizTexIdx = 0;
+    int32_t hizMipPreview = -1; // -1 = off, >= 0 = preview mip level
+    VkExtent2D hizExtent{ 0, 0 };
     TracyVkCtx gpuProfileCtx = nullptr;
 };
 
 struct alignas(8) ResolvePushConstants {
     uint64_t frameUniformsAddr = 0;
     glm::uvec2 screenExtent{ 0, 0 };
+    uint32_t hizTexIdx = 0;
+    int32_t hizMipPreview = -1;
+    glm::uvec2 hizExtent{ 0, 0 };
 };
-static_assert(sizeof(ResolvePushConstants) == 16, "ResolvePushConstants must be exactly 16 bytes");
+static_assert(sizeof(ResolvePushConstants) == 32, "ResolvePushConstants must be exactly 32 bytes");
 
 // Pass Creation Info
 struct ResolvePassCreateInfo {

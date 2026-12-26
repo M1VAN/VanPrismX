@@ -74,6 +74,8 @@ vpx_add_slang_shader("visbuffer_resolve.comp.slang" compute       "visbuffer_res
 vpx_add_slang_shader("dfg_lut.comp.slang"           compute       "dfg_lut.comp.spv")
 vpx_add_slang_shader("fullscreen.mesh.slang"        mesh          "fullscreen.mesh.spv")
 vpx_add_slang_shader("tonemap.frag.slang"           fragment      "tonemap.frag.spv")
+vpx_add_slang_shader("hiz_mip0.comp.slang"          compute       "hiz_mip0.comp.spv")
+vpx_add_slang_shader("hiz_downsample.comp.slang"    compute       "hiz_downsample.comp.spv")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -86,6 +88,8 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/dfg_lut.comp.spv"
         "${SHADER_BIN_DIR}/fullscreen.mesh.spv"
         "${SHADER_BIN_DIR}/tonemap.frag.spv"
+        "${SHADER_BIN_DIR}/hiz_mip0.comp.spv"
+        "${SHADER_BIN_DIR}/hiz_downsample.comp.spv"
 )
 
 if(VPX_BUILD_TESTS)

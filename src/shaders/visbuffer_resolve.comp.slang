@@ -8,6 +8,9 @@ import common.ibl;
 struct ResolvePushConstants {
     uint64_t frameUniformsAddr;
     uint2 screenExtent;
+    uint hizTexIdx;
+    int hizMipPreview;
+    uint2 hizExtent;
 };
 
 [[vk::push_constant]]
@@ -52,6 +55,20 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     }
 
     GpuFrameUniforms* frame = (GpuFrameUniforms*)pushConstants.frameUniformsAddr;
+
+    // 0. Hi-Z Pyramid Mip Preview (debugMode == 9, covers both geometry & sky texels)
+    if (frame->debugMode == 9u && pushConstants.hizMipPreview >= 0 && pushConstants.hizTexIdx != 0u &&
+        pushConstants.hizExtent.x > 0u && pushConstants.hizExtent.y > 0u) {
+        uint mip = min(uint(pushConstants.hizMipPreview), 31u);
+        uint2 mipDim = max(pushConstants.hizExtent >> mip, uint2(1u, 1u));
+        float2 uv = (float2(pixelCoord) + float2(0.5, 0.5)) / float2(pushConstants.screenExtent);
+        int2 tc = clamp(int2(floor(uv * float2(mipDim))), int2(0, 0), int2(mipDim) - int2(1, 1));
+        float d = g_textures[pushConstants.hizTexIdx].Load(int3(tc, int(mip))).r;
+        float visVal = sqrt(sqrt(saturate(d * 100.0)));
+        outputHdrTexture[pixelCoord] = float4(visVal, visVal, visVal, 1.0);
+        return;
+    }
+
     uint2 vis = visibilityTexture[pixelCoord];
     uint meshletID = vis.x;
     uint primitiveID = vis.y;

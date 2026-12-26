@@ -54,6 +54,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_bindlessHeap(std::move(other.m_bindlessHeap))
     , m_frameUniformsBuffer(std::move(other.m_frameUniformsBuffer))
     , m_visibilityPass(std::move(other.m_visibilityPass))
+    , m_hizPass(std::move(other.m_hizPass))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
@@ -68,9 +69,11 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_culler(std::move(other.m_culler))
     , m_visibilityBuffer(std::move(other.m_visibilityBuffer))
     , m_hdrSceneColor(std::move(other.m_hdrSceneColor))
+    , m_hizPyramid(std::move(other.m_hizPyramid))
     , m_debugMode(other.m_debugMode)
     , m_toneMapMode(other.m_toneMapMode)
     , m_exposureEV(other.m_exposureEV)
+    , m_hizMipPreview(other.m_hizMipPreview)
     , m_clearColor(other.m_clearColor)
     , m_resized(other.m_resized)
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -99,6 +102,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_bindlessHeap = std::move(other.m_bindlessHeap);
         m_frameUniformsBuffer = std::move(other.m_frameUniformsBuffer);
         m_visibilityPass = std::move(other.m_visibilityPass);
+        m_hizPass = std::move(other.m_hizPass);
         m_resolvePass = std::move(other.m_resolvePass);
         m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
@@ -114,9 +118,11 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_culler = std::move(other.m_culler);
         m_visibilityBuffer = std::move(other.m_visibilityBuffer);
         m_hdrSceneColor = std::move(other.m_hdrSceneColor);
+        m_hizPyramid = std::move(other.m_hizPyramid);
         m_debugMode = other.m_debugMode;
         m_toneMapMode = other.m_toneMapMode;
         m_exposureEV = other.m_exposureEV;
+        m_hizMipPreview = other.m_hizMipPreview;
 
         m_clearColor = other.m_clearColor;
         m_resized = other.m_resized;
@@ -168,6 +174,8 @@ void Renderer::Shutdown() noexcept {
     m_dfgLut.image.reset();
     m_dfgLut.handle = {};
     m_frameUniformsBuffer.reset();
+    m_hizPass.reset();
+    m_hizPyramid.reset();
     m_bindlessHeap.reset();
     m_visibilityBuffer.reset();
     m_hdrSceneColor.reset();
@@ -353,6 +361,29 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
         return std::unexpected(RendererError::InitializationFailed);
     }
     m_hdrSceneColor = std::move(hdrResult.value());
+
+    // Create Hi-Z Pyramid (Floor-POT R32_SFLOAT) & Multi-Pass Compute Downsampler
+    auto hizPyramidRes = HiZPyramid::Create(*m_context, *m_bindlessHeap, {
+        .screenWidth = m_swapchain->GetExtent().width,
+        .screenHeight = m_swapchain->GetExtent().height,
+        .debugName = "MainHiZPyramid"
+    });
+    if (!hizPyramidRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create HiZPyramid: {}", HiZPyramidErrorToString(hizPyramidRes.error()));
+        return std::unexpected(RendererError::InitializationFailed);
+    }
+    m_hizPyramid = std::move(hizPyramidRes.value());
+
+    auto hizPassRes = HiZPass::Create(*m_context, {
+        .mip0ShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "hiz_mip0.comp.spv",
+        .downsampleShaderPath = std::filesystem::path(VPX_SHADER_DIR) / "hiz_downsample.comp.spv",
+        .debugName = "MainHiZPass"
+    });
+    if (!hizPassRes.has_value()) {
+        VPX_LOG_FATAL(Render, "Failed to create HiZPass: {}", HiZPassErrorToString(hizPassRes.error()));
+        return std::unexpected(RendererError::PipelineCreationFailed);
+    }
+    m_hizPass = std::move(hizPassRes.value());
 
     // Create Visibility Buffer Resolve Pass (Set 0 = BindlessHeap, Set 1 = Push Descriptors)
     auto resolvePassRes = ResolvePass::Create(*m_context, {
@@ -721,7 +752,9 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
     ui::RenderDiagnosticsInfo renderInfo{
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
-        .exposureEV = m_exposureEV
+        .exposureEV = m_exposureEV,
+        .hizMipPreview = m_hizMipPreview,
+        .hizMipCount = m_hizPyramid ? m_hizPyramid->GetMipCount() : 0u
     };
 
     const auto& gpuInfo = m_context->GetGpuInfo();
@@ -732,6 +765,7 @@ void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
     m_debugMode = renderInfo.debugMode;
     m_toneMapMode = renderInfo.toneMapMode;
     m_exposureEV = renderInfo.exposureEV;
+    m_hizMipPreview = renderInfo.hizMipPreview;
 
     cullerSettings.enableFrustum = cullingInfo.enableFrustum;
     cullerSettings.enableCone = cullingInfo.enableCone;
@@ -782,6 +816,18 @@ void Renderer::RecordRenderPasses(
     });
     m_culler->RecordTelemetryCopy(cmd, frameIndex);
 
+    // 1b. Hi-Z Pyramid Build (Reverse-Z MIN mip chain for inspection & upcoming Two-Phase culling)
+    if (m_hizPass && m_hizPyramid) {
+        m_hizPass->Execute(cmd, HiZPassParams{
+            .depthImage = m_swapchain->GetDepthImage(),
+            .depthImageView = m_swapchain->GetDepthImageView(),
+            .depthExtent = extent,
+            .hizPyramid = *m_hizPyramid,
+            .gpuProfileCtx = m_tracyGpuCtx,
+            .transitionDepthToReadOnly = true
+        });
+    }
+
     // 2. Resolve Pass (Set 0 = BindlessHeap, Set 1 = Push Descriptors)
     m_resolvePass->Execute(cmd, ResolvePassParams{
         .visibilityBuffer = *m_visibilityBuffer,
@@ -789,6 +835,9 @@ void Renderer::RecordRenderPasses(
         .bindlessDescriptorSet = m_bindlessHeap ? m_bindlessHeap->GetDescriptorSet() : VK_NULL_HANDLE,
         .frameUniformsAddress = frameUniformsAddr,
         .screenExtent = extent,
+        .hizTexIdx = m_hizPyramid ? m_hizPyramid->GetBindlessIndex() : 0u,
+        .hizMipPreview = m_hizMipPreview,
+        .hizExtent = m_hizPyramid ? m_hizPyramid->GetExtent() : VkExtent2D{ 0, 0 },
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
@@ -835,6 +884,14 @@ void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
     }
     if (auto res = m_hdrSceneColor->Resize(newExtent.width, newExtent.height); !res) {
         VPX_LOG_ERROR(Render, "HdrColorBuffer resize failed: {}", HdrColorBufferErrorToString(res.error()));
+    }
+    if (m_hizPyramid) {
+        if (auto res = m_hizPyramid->Resize(newExtent.width, newExtent.height); !res) {
+            VPX_LOG_ERROR(Render, "HiZPyramid resize failed: {}", HiZPyramidErrorToString(res.error()));
+            m_hizMipPreview = -1;
+        } else if (m_hizMipPreview >= static_cast<int32_t>(m_hizPyramid->GetMipCount())) {
+            m_hizMipPreview = static_cast<int32_t>(m_hizPyramid->GetMipCount()) - 1;
+        }
     }
 
     m_camera.SetAspect(static_cast<float>(newExtent.width) / static_cast<float>(newExtent.height));

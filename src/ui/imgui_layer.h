@@ -47,9 +47,11 @@ struct CullingDiagnosticsInfo {
 };
 
 struct RenderDiagnosticsInfo {
-    uint32_t debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace
+    uint32_t debugMode = 0;   // 0: PBR, 1: Meshlets, 2: Normals, 3: Barycentrics, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent, 8: White Furnace, 9: Hi-Z Mip Preview
     uint32_t toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float exposureEV = 0.0f;  // [-4.0, +4.0]
+    int32_t hizMipPreview = -1; // -1: off, [0 .. hizMipCount - 1]: inspected mip level
+    uint32_t hizMipCount = 0;
 };
 
 class ImGuiLayer final {

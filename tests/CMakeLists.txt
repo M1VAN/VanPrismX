@@ -48,6 +48,7 @@ add_executable(vpx_gpu_tests
     gpu/test_rhi_lifecycle.cpp
     gpu/test_dfg_lut.cpp
     gpu/test_visibility_pass.cpp
+    gpu/test_hiz_pass.cpp
     gpu/test_resolve_pass.cpp
     gpu/test_shader_math.cpp
 )

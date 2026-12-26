@@ -186,7 +186,8 @@ public:
         VkImageLayout currentLayout,
         VkImageAspectFlags aspect,
         VkExtent2D extent,
-        size_t bytesPerTexel
+        size_t bytesPerTexel,
+        uint32_t mipLevel = 0u
     ) {
         std::vector<uint8_t> result;
         rhi::Context* ctx = GpuTestEnvironment::GetContext();
@@ -222,7 +223,7 @@ public:
                 .image = src,
                 .subresourceRange = {
                     .aspectMask = aspect,
-                    .baseMipLevel = 0u,
+                    .baseMipLevel = mipLevel,
                     .levelCount = 1u,
                     .baseArrayLayer = 0u,
                     .layerCount = 1u
@@ -242,7 +243,7 @@ public:
                 .bufferImageHeight = 0u,
                 .imageSubresource = {
                     .aspectMask = aspect,
-                    .mipLevel = 0u,
+                    .mipLevel = mipLevel,
                     .baseArrayLayer = 0u,
                     .layerCount = 1u
                 },
@@ -285,7 +286,7 @@ public:
                 .image = src,
                 .subresourceRange = {
                     .aspectMask = aspect,
-                    .baseMipLevel = 0u,
+                    .baseMipLevel = mipLevel,
                     .levelCount = 1u,
                     .baseArrayLayer = 0u,
                     .layerCount = 1u
