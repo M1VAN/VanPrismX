@@ -110,6 +110,7 @@ add_library(vpx_renderer STATIC
     renderer/scene/meshlet_culler.cpp
     renderer/targets/visibility_buffer.cpp
     renderer/targets/hdr_color_buffer.cpp
+    renderer/targets/hiz_pyramid.cpp
     renderer/passes/resolve_pass.cpp
     renderer/passes/dfg_lut_generator.cpp
     renderer/passes/visibility_pass.cpp

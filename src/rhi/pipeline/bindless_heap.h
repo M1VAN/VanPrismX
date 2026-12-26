@@ -31,7 +31,8 @@ enum class SamplerPreset : uint8_t {
     LinearMirrorAniso16 = 2,
     NearestRepeat       = 3,
     LinearClampNoMips   = 4,
-    Count               = 5
+    MinReductionClamp   = 5,
+    Count               = 6
 };
 
 enum class FallbackTextureSlot : uint32_t {
@@ -102,6 +103,9 @@ public:
         std::unique_ptr<Image> ownedImage,
         uint64_t retirementTimeline
     ) noexcept;
+
+    // Immediately invalidates and recycles a descriptor slot (caller must ensure GPU is idle).
+    void UnregisterImmediate(TextureHandle handle) noexcept;
 
     void CollectGarbage(uint64_t completedTimeline) noexcept;
 
