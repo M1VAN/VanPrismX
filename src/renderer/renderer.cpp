@@ -167,7 +167,7 @@ void Renderer::Shutdown() noexcept {
 
     // 1. Wait for GPU to finish all in-flight rendering work first
     if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(m_context->GetDevice());
+        VPX_VK_CHECK(vkDeviceWaitIdle(m_context->GetDevice()), "vkDeviceWaitIdle (Renderer::Shutdown)");
     }
 
     // 2. Destroy Tracy GPU Profiler Context (frees Vulkan query pools)
@@ -773,6 +773,9 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
     VkResult presentRes = m_swapchain->QueuePresent(m_context->GetPresentQueue(), imageIndex);
     if (presentRes == VK_ERROR_OUT_OF_DATE_KHR || presentRes == VK_SUBOPTIMAL_KHR) {
         HandleResize(m_window->GetFramebufferWidth(), m_window->GetFramebufferHeight());
+    } else if (presentRes != VK_SUCCESS) {
+        VPX_VK_CHECK(presentRes, "Swapchain::QueuePresent");
+        return std::unexpected(RendererError::SubmitFailed);
     }
 
     VPX_PROFILE_FRAME_END();
@@ -1069,7 +1072,7 @@ void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
     if (width == 0 || height == 0) return;
 
     if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(m_context->GetDevice());
+        VPX_VK_CHECK(vkDeviceWaitIdle(m_context->GetDevice()), "vkDeviceWaitIdle (Renderer::HandleResize)");
     }
 
     if (auto res = m_swapchain->Recreate(width, height); !res) {

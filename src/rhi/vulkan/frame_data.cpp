@@ -1,7 +1,10 @@
-#include "core/profiler.h"
 #include "rhi/vulkan/frame_data.h"
+
+#include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
+#include <format>
 #include <mutex>
 
 namespace vpx::rhi {
@@ -87,6 +90,7 @@ std::expected<void, FrameError> FrameManager::InitInternal(const Context* contex
     VkResult res = vkCreateSemaphore(device, &timelineCreateInfo, nullptr, &m_timelineSemaphore);
     VPX_VK_CHECK(res, "vkCreateSemaphore (Timeline)");
     if (res != VK_SUCCESS) return std::unexpected(FrameError::SemaphoreCreationFailed);
+    SetDebugObjectName(device, VK_OBJECT_TYPE_SEMAPHORE, m_timelineSemaphore, "FrameManager_TimelineSemaphore");
 
     // 2. Create Per-Frame Resources for Double Buffering (k_MaxFramesInFlight = 2)
     VkSemaphoreCreateInfo binarySemaphoreInfo{
@@ -119,7 +123,14 @@ std::expected<void, FrameError> FrameManager::InitInternal(const Context* contex
 
         // Create WSI Binary Semaphores
         res = vkCreateSemaphore(device, &binarySemaphoreInfo, nullptr, &m_frames[i].imageAvailableSemaphore);
+        VPX_VK_CHECK(res, "vkCreateSemaphore (ImageAvailable)");
         if (res != VK_SUCCESS) return std::unexpected(FrameError::SemaphoreCreationFailed);
+
+    #ifndef NDEBUG
+        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_POOL, m_frames[i].commandPool, std::format("Frame_{}_CmdPool", i));
+        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_BUFFER, m_frames[i].mainCommandBuffer, std::format("Frame_{}_MainCmd", i));
+        SetDebugObjectName(device, VK_OBJECT_TYPE_SEMAPHORE, m_frames[i].imageAvailableSemaphore, std::format("Frame_{}_ImageAvailableSem", i));
+    #endif
 
         m_frames[i].timelineTargetValue = 0;
     }
@@ -152,7 +163,9 @@ std::expected<void, FrameError> FrameManager::BeginFrame() noexcept {
     }
 
     // 2. Reset Command Pool for zero-allocation command buffer recycling
-    vkResetCommandPool(m_context->GetDevice(), currentFrame.commandPool, 0);
+    VkResult resetRes = vkResetCommandPool(m_context->GetDevice(), currentFrame.commandPool, 0);
+    VPX_VK_CHECK(resetRes, "vkResetCommandPool");
+    if (resetRes != VK_SUCCESS) return std::unexpected(FrameError::CommandPoolCreationFailed);
 
     // 3. Begin Recording Main Command Buffer
     VkCommandBufferBeginInfo beginInfo{
@@ -240,7 +253,7 @@ void FrameManager::Destroy() noexcept {
 
     VkDevice device = m_context->GetDevice();
     if (device != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device);
+        VPX_VK_CHECK(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (FrameManager::Destroy)");
 
         for (auto& frame : m_frames) {
             if (frame.imageAvailableSemaphore != VK_NULL_HANDLE) {

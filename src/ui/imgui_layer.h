@@ -113,6 +113,9 @@ private:
     const rhi::Context* m_context = nullptr;
     VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
     bool m_viewportsEnabled = false;
+    bool m_contextCreated = false;
+    bool m_glfwInitialized = false;
+    bool m_vulkanInitialized = false;
 };
 
 } // End of namespace vpx::ui

@@ -3,6 +3,7 @@
 
 #include "renderer/targets/hiz_pyramid.h"
 #include "rhi/pipeline/bindless_heap.h"
+#include "rhi/pipeline/pipeline.h"
 #include "rhi/resources/buffer.h"
 #include "rhi/resources/image.h"
 #include "rhi/vulkan/transfer_manager.h"
@@ -212,6 +213,19 @@ TEST_F(GpuTest, HiZPyramidCreatesFloorPotMipChainAndResizes) {
 
     // Drain the dummy in-flight entry cleanly before teardown
     heap.CollectGarbage(futureTimeline);
+}
+
+TEST_F(GpuTest, PipelineCreateFailsOnMissingTaskShader) {
+    const std::filesystem::path shaderDir(VPX_SHADER_DIR);
+    auto pipeRes = vpx::rhi::Pipeline::Create(vpx::rhi::PipelineCreateInfo{
+        .context = m_ctx,
+        .meshShaderPath = shaderDir / "meshlet.mesh.spv",
+        .fragmentShaderPath = shaderDir / "meshlet.frag.spv",
+        .taskShaderPath = shaderDir / "nonexistent_task_shader.spv",
+        .debugName = "GpuTest_MissingTaskShader"
+    });
+    ASSERT_FALSE(pipeRes.has_value());
+    EXPECT_EQ(pipeRes.error(), vpx::rhi::PipelineError::ShaderFileNotFound);
 }
 
 } // namespace

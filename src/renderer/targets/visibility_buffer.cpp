@@ -1,6 +1,7 @@
 #include "renderer/targets/visibility_buffer.h"
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 namespace vpx::renderer {
@@ -135,6 +136,11 @@ std::expected<void, VisibilityBufferError> VisibilityBuffer::CreateInternal() no
         m_allocation = VK_NULL_HANDLE;
         return std::unexpected(VisibilityBufferError::ImageViewCreationFailed);
     }
+
+#ifndef NDEBUG
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_image, m_debugName);
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_imageView, m_debugName + "_View");
+#endif
 
     return {};
 }

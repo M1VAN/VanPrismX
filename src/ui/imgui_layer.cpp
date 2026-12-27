@@ -1,5 +1,7 @@
 #include "ui/imgui_layer.h"
+
 #include "core/logging.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <volk.h>
@@ -30,11 +32,17 @@ ImGuiLayer::ImGuiLayer(PrivateToken) noexcept {}
 ImGuiLayer::ImGuiLayer(ImGuiLayer&& other) noexcept
     : m_context(other.m_context)
     , m_descriptorPool(other.m_descriptorPool)
-    , m_viewportsEnabled(other.m_viewportsEnabled) {
+    , m_viewportsEnabled(other.m_viewportsEnabled)
+    , m_contextCreated(other.m_contextCreated)
+    , m_glfwInitialized(other.m_glfwInitialized)
+    , m_vulkanInitialized(other.m_vulkanInitialized) {
 
     other.m_context = nullptr;
     other.m_descriptorPool = VK_NULL_HANDLE;
     other.m_viewportsEnabled = false;
+    other.m_contextCreated = false;
+    other.m_glfwInitialized = false;
+    other.m_vulkanInitialized = false;
 }
 
 ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
@@ -44,10 +52,16 @@ ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
         m_context = other.m_context;
         m_descriptorPool = other.m_descriptorPool;
         m_viewportsEnabled = other.m_viewportsEnabled;
+        m_contextCreated = other.m_contextCreated;
+        m_glfwInitialized = other.m_glfwInitialized;
+        m_vulkanInitialized = other.m_vulkanInitialized;
 
         other.m_context = nullptr;
         other.m_descriptorPool = VK_NULL_HANDLE;
         other.m_viewportsEnabled = false;
+        other.m_contextCreated = false;
+        other.m_glfwInitialized = false;
+        other.m_vulkanInitialized = false;
     }
     return *this;
 }
@@ -77,6 +91,9 @@ bool ImGuiLayer::CreateDescriptorPool() noexcept {
 
     VkResult res = vkCreateDescriptorPool(m_context->GetDevice(), &poolInfo, nullptr, &m_descriptorPool);
     VPX_VK_CHECK(res, "vkCreateDescriptorPool (ImGui)");
+    if (res == VK_SUCCESS) {
+        rhi::SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_DESCRIPTOR_POOL, m_descriptorPool, "ImGui_DescriptorPool");
+    }
     return res == VK_SUCCESS;
 }
 
@@ -140,6 +157,7 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
     // 2. Setup Dear ImGui Context
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    m_contextCreated = true;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
@@ -166,6 +184,7 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
         VPX_LOG_ERROR(UI, "ImGui_ImplGlfw_InitForVulkan failed");
         return std::unexpected(UiError::BackendInitFailed);
     }
+    m_glfwInitialized = true;
 
     // 4. Initialize Vulkan Dynamic Rendering Backend
     VkFormat colorFormat = info.swapchain->GetImageFormat();
@@ -203,9 +222,9 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
 
     if (!ImGui_ImplVulkan_Init(&initInfo)) {
         VPX_LOG_ERROR(UI, "ImGui_ImplVulkan_Init failed");
-        ImGui_ImplGlfw_Shutdown();
         return std::unexpected(UiError::BackendInitFailed);
     }
+    m_vulkanInitialized = true;
 
     VPX_LOG_INFO(UI, "Dear ImGui initialized successfully [Dynamic Rendering, Docking; {}, Viewports: {}]", info.enableDocking, info.enableViewports);
     return {};
@@ -384,15 +403,24 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
 void ImGuiLayer::Shutdown() noexcept {
     if (m_context) {
         VkDevice device = m_context->GetDevice();
-        if (device != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(device);
+        if (device != VK_NULL_HANDLE && m_vulkanInitialized) {
+            VPX_VK_CHECK(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (ImGui Shutdown)");
         }
 
-        ImGui_ImplVulkan_Shutdown();
-        ImGui_ImplGlfw_Shutdown();
-        ImGui::DestroyContext();
+        if (m_vulkanInitialized) {
+            ImGui_ImplVulkan_Shutdown();
+            m_vulkanInitialized = false;
+        }
+        if (m_glfwInitialized) {
+            ImGui_ImplGlfw_Shutdown();
+            m_glfwInitialized = false;
+        }
+        if (m_contextCreated) {
+            ImGui::DestroyContext();
+            m_contextCreated = false;
+        }
 
-        if (m_descriptorPool != VK_NULL_HANDLE) {
+        if (m_descriptorPool != VK_NULL_HANDLE && device != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device, m_descriptorPool, nullptr);
             m_descriptorPool = VK_NULL_HANDLE;
         }

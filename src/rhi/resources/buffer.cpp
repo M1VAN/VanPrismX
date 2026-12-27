@@ -1,6 +1,8 @@
 #include "rhi/resources/buffer.h"
+
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <cstring>
@@ -173,18 +175,7 @@ std::expected<void, BufferError> Buffer::InitInternal(const BufferCreateInfo& in
     if (!info.debugName.empty()) {
         std::string nameStr(info.debugName); // Guarantee null-termination
         vmaSetAllocationName(m_context->GetAllocator(), m_allocation, nameStr.c_str());
-
-    #ifndef NDEBUG
-        if (vkSetDebugUtilsObjectNameEXT != nullptr) {
-            VkDebugUtilsObjectNameInfoEXT nameInfo{
-                .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-                .objectType = VK_OBJECT_TYPE_BUFFER,
-                .objectHandle = reinterpret_cast<uint64_t>(m_buffer),
-                .pObjectName = nameStr.c_str()
-            };
-            vkSetDebugUtilsObjectNameEXT(m_context->GetDevice(), &nameInfo);
-        }
-    #endif
+        SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_BUFFER, m_buffer, info.debugName);
     }
     if (m_size < 1024) {
         VPX_LOG_INFO(RHI, "Create Buffer '{}' [Size: {} B, BDA: 0x{:016X}]", info.debugName, m_size, m_deviceAddress);
@@ -208,7 +199,7 @@ void Buffer::Upload(const void* data, size_t size, size_t offset) noexcept {
     std::memcpy(static_cast<char*>(m_mappedData) + offset, data, copySize);
 
     // Flush allocation to make CPU writes visible to the GPU (if memory type is not host-coherent)
-    vmaFlushAllocation(m_context->GetAllocator(), m_allocation, offset, copySize);
+    VPX_VK_CHECK(vmaFlushAllocation(m_context->GetAllocator(), m_allocation, offset, copySize), "vmaFlushAllocation");
 }
 
 void Buffer::Invalidate(size_t size, size_t offset) const noexcept {
@@ -222,7 +213,7 @@ void Buffer::Invalidate(size_t size, size_t offset) const noexcept {
 
     size_t invSize = std::min(size, m_size - offset);
     // No-op HOST_COHERENT heaps; guarantees CPU cache coherency on non-coherent HOST_CACHED heaps
-    vmaInvalidateAllocation(m_context->GetAllocator(), m_allocation, offset, invSize);
+    VPX_VK_CHECK(vmaInvalidateAllocation(m_context->GetAllocator(), m_allocation, offset, invSize), "vmaInvalidateAllocation");
 }
 
 } // End of namespace vpx::rhi

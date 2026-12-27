@@ -1,6 +1,7 @@
 #include "renderer/targets/hdr_color_buffer.h"
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 namespace vpx::renderer {
@@ -91,7 +92,6 @@ std::expected<void, HdrColorBufferError> HdrColorBuffer::CreateInternal() noexce
         .usage = VK_IMAGE_USAGE_STORAGE_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT |
                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .queueFamilyIndexCount = 0,
@@ -154,6 +154,11 @@ std::expected<void, HdrColorBufferError> HdrColorBuffer::CreateInternal() noexce
         m_allocation = VK_NULL_HANDLE;
         return std::unexpected(HdrColorBufferError::ImageViewCreationFailed);
     }
+
+#ifndef NDEBUG
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_image, m_debugName);
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_imageView, m_debugName + "_View");
+#endif
 
     return {};
 }

@@ -2,40 +2,13 @@
 
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <string>
 #include <utility>
 
 namespace vpx::rhi {
-
-namespace {
-
-void SetImageDebugName(
-    VkDevice device,
-    VkObjectType type,
-    uint64_t handle,
-    const char* name
-) noexcept {
-#ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT != nullptr && handle != 0 && name != nullptr) {
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .objectType = type,
-            .objectHandle = handle,
-            .pObjectName = name
-        };
-        vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
-    }
-#else
-    (void)device;
-    (void)type;
-    (void)handle;
-    (void)name;
-#endif
-}
-
-} // namespace
 
 std::string_view ImageErrorToString(ImageError error) noexcept {
     switch (error) {
@@ -180,11 +153,11 @@ std::expected<void, ImageError> Image::InitInternal(const ImageCreateInfo& info)
     if (!info.debugName.empty()) {
         std::string nameStr(info.debugName);
         vmaSetAllocationName(m_context->GetAllocator(), m_allocation, nameStr.c_str());
-        SetImageDebugName(m_context->GetDevice(), VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(m_image),
-                          nameStr.c_str());
-        std::string viewName = nameStr + "_View";
-        SetImageDebugName(m_context->GetDevice(), VK_OBJECT_TYPE_IMAGE_VIEW, reinterpret_cast<uint64_t>(m_view),
-                          viewName.c_str());
+#ifndef NDEBUG
+        SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_IMAGE, m_image, info.debugName);
+        const std::string viewName = nameStr + "_View";
+        SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_IMAGE_VIEW, m_view, viewName);
+#endif
     }
 
     return {};

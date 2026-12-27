@@ -1,5 +1,7 @@
 #include "rhi/vulkan/validation.h"
+
 #include "core/logging.h"
+#include "rhi/vulkan/vk_check.h"
 
 #include <cstring>
 #include <utility>
@@ -14,9 +16,17 @@ constexpr VkBool32 k_VkFalse = VK_FALSE;
 
 [[nodiscard]] bool HasValidationLayer() noexcept {
     uint32_t layerCount = 0;
-    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    VkResult countRes = vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkEnumerateInstanceLayerProperties (count)");
+    if (countRes != VK_SUCCESS || layerCount == 0) {
+        return false;
+    }
     std::vector<VkLayerProperties> availableLayers(layerCount);
-    vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+    VkResult listRes = vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+    VPX_VK_CHECK(listRes, "vkEnumerateInstanceLayerProperties (list)");
+    if (listRes != VK_SUCCESS) {
+        return false;
+    }
     for (const auto& layer : availableLayers) {
         if (std::strcmp(layer.layerName, k_ValidationLayerName) == 0) {
             return true;
@@ -27,9 +37,17 @@ constexpr VkBool32 k_VkFalse = VK_FALSE;
 
 [[nodiscard]] bool HasInstanceExtension(const char* extensionName) noexcept {
     uint32_t extCount = 0;
-    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+    VkResult countRes = vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkEnumerateInstanceExtensionProperties (count)");
+    if (countRes != VK_SUCCESS || extCount == 0) {
+        return false;
+    }
     std::vector<VkExtensionProperties> availableExts(extCount);
-    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
+    VkResult listRes = vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
+    VPX_VK_CHECK(listRes, "vkEnumerateInstanceExtensionProperties (list)");
+    if (listRes != VK_SUCCESS) {
+        return false;
+    }
     for (const auto& ext : availableExts) {
         if (std::strcmp(ext.extensionName, extensionName) == 0) {
             return true;
@@ -157,6 +175,7 @@ std::expected<void, ValidationError> ValidationLayer::CreateMessenger(VkInstance
 
     VkDebugUtilsMessengerCreateInfoEXT debugInfo = BuildMessengerCreateInfo();
     VkResult res = vkCreateDebugUtilsMessengerEXT(instance, &debugInfo, nullptr, &m_debugMessenger);
+    VPX_VK_CHECK(res, "vkCreateDebugUtilsMessengerEXT");
     if (res != VK_SUCCESS) {
         return std::unexpected(ValidationError::MessengerCreationFailed);
     }

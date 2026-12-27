@@ -1,36 +1,13 @@
-#include "core/logging.h"
-#include <cstdlib>
-
-// Override VMA_ASSERT so VMA leak/invariant checks stay active even in RelWithDebInfo (-DNDEBUG).
-// WHY no VMA_DEBUG_MARGIN / VMA_DEBUG_DETECT_CORRUPTION: VMA v3.4.0's VmaBlockMetadata_TLSF::Free()
-// skips coalescing any preceding free alignment gap whose size equals VMA_DEBUG_MARGIN
-// (`prev->size != debugMargin`), leaving m_NullBlock->offset != 0 and falsely firing
-// VMA_ASSERT_LEAK(m_pMetadata->IsEmpty()) on shutdown even when allocationCount == 0.
-#if !defined(NDEBUG) || defined(VPX_VMA_SANITIZER)
-    #define VMA_DEBUG_INITIALIZE_ALLOCATIONS 1
-    #define VMA_ASSERT(expr)                                                     \
-        do {                                                                     \
-            if (!(expr)) {                                                       \
-                VPX_LOG_FATAL(RHI, "VMA_ASSERT failed: {}", #expr);              \
-                ::vpx::core::FlushLogging();                                     \
-                std::abort();                                                    \
-            }                                                                    \
-        } while (0)
-#endif
-#define VMA_IMPLEMENTATION
-#ifdef _MSC_VER
-    // WHY: Our VMA_ASSERT override calls [[noreturn]] std::abort(), triggering C4702 after VMA_ASSERT(0) inside VMA.
-    #pragma warning(push)
-    #pragma warning(disable: 4702)
-#endif
 #include "rhi/vulkan/context.h"
-#ifdef _MSC_VER
-    #pragma warning(pop)
-#endif
+
+#include "core/logging.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <GLFW/glfw3.h>
+
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -122,8 +99,7 @@ Context& Context::operator=(Context&& other) noexcept {
 
 std::expected<std::unique_ptr<Context>, ContextError>
 Context::Create(const ContextCreateInfo& info) noexcept {
-    // Direct call to private constructor from static member function
-    std::unique_ptr<Context> context(new Context());
+    auto context = std::make_unique<Context>(PrivateToken{});
 
     auto result = context->InitInternal(info);
     if (!result.has_value()) {
@@ -218,6 +194,7 @@ std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInf
 
 bool Context::CreateSurface(const core::Window& window) noexcept {
     VkResult res = window.CreateVulkanSurface(m_instance, &m_surface);
+    VPX_VK_CHECK(res, "CreateVulkanSurface");
     return res == VK_SUCCESS;
 }
 
@@ -235,7 +212,11 @@ QueueFamilyIndices Context::FindQueueFamilies(VkPhysicalDevice device) noexcept 
         if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
             VkBool32 presentSupport = VK_FALSE;
             if (m_surface != VK_NULL_HANDLE) {
-                vkGetPhysicalDeviceSurfaceSupportKHR(device, i, m_surface, &presentSupport);
+                VkResult surfRes = vkGetPhysicalDeviceSurfaceSupportKHR(device, i, m_surface, &presentSupport);
+                VPX_VK_CHECK(surfRes, "vkGetPhysicalDeviceSurfaceSupportKHR");
+                if (surfRes != VK_SUCCESS) {
+                    presentSupport = VK_FALSE;
+                }
             } else {
                 presentSupport = VK_TRUE;
             }
@@ -280,9 +261,13 @@ namespace {
 
 [[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device, bool requireSwapchain) noexcept {
     uint32_t extCount = 0;
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    VkResult countRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkEnumerateDeviceExtensionProperties (count)");
+    if (countRes != VK_SUCCESS || extCount == 0) return false;
     std::vector<VkExtensionProperties> available(extCount);
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
+    VkResult listRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
+    VPX_VK_CHECK(listRes, "vkEnumerateDeviceExtensionProperties (list)");
+    if (listRes != VK_SUCCESS) return false;
 
     std::vector<const char*> requiredExts = {
         VK_EXT_MESH_SHADER_EXTENSION_NAME,
@@ -353,15 +338,20 @@ namespace {
 // Two-Pass Discrete-First GPU Selection Algorithm
 bool Context::SelectPhysicalDevice() noexcept {
     uint32_t deviceCount = 0;
-    vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
+    VkResult countRes = vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkEnumeratePhysicalDevices (count)");
 
-    if (deviceCount == 0) {
+    if (countRes != VK_SUCCESS || deviceCount == 0) {
         VPX_LOG_FATAL(RHI, "Failed to find GPUs with Vulkan support");
         return false;
     }
 
     std::vector<VkPhysicalDevice> devices(deviceCount);
-    vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices.data());
+    VkResult listRes = vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices.data());
+    VPX_VK_CHECK(listRes, "vkEnumeratePhysicalDevices (list)");
+    if (listRes != VK_SUCCESS) {
+        return false;
+    }
 
     VkPhysicalDevice selectedDevice = VK_NULL_HANDLE;
     QueueFamilyIndices selectedIndices;
@@ -610,6 +600,18 @@ bool Context::CreateLogicalDevice() noexcept {
     vkGetDeviceQueue(m_device, m_queueFamilies.compute.value(), 0, &m_computeQueue);
     vkGetDeviceQueue(m_device, m_queueFamilies.transfer.value(), 0, &m_transferQueue);
 
+    SetDebugObjectName(m_device, VK_OBJECT_TYPE_DEVICE, m_device, "VanPrismX_Device");
+    SetDebugObjectName(m_device, VK_OBJECT_TYPE_QUEUE, m_graphicsQueue, "GraphicsQueue");
+    if (m_presentQueue != m_graphicsQueue) {
+        SetDebugObjectName(m_device, VK_OBJECT_TYPE_QUEUE, m_presentQueue, "PresentQueue");
+    }
+    if (m_computeQueue != m_graphicsQueue && m_computeQueue != m_presentQueue) {
+        SetDebugObjectName(m_device, VK_OBJECT_TYPE_QUEUE, m_computeQueue, "ComputeQueue");
+    }
+    if (m_transferQueue != m_graphicsQueue && m_transferQueue != m_presentQueue && m_transferQueue != m_computeQueue) {
+        SetDebugObjectName(m_device, VK_OBJECT_TYPE_QUEUE, m_transferQueue, "TransferQueue");
+    }
+
     return true;
 }
 
@@ -629,13 +631,14 @@ bool Context::InitAllocator() noexcept {
     };
 
     VkResult res = vmaCreateAllocator(&allocatorInfo, &m_allocator);
+    VPX_VK_CHECK(res, "vmaCreateAllocator");
     return res == VK_SUCCESS;
 }
 
 void Context::Destroy() noexcept {
     if (m_device != VK_NULL_HANDLE) {
         // Ensure GPU is idle before freeing memory or device handles
-        vkDeviceWaitIdle(m_device);
+        VPX_VK_CHECK(vkDeviceWaitIdle(m_device), "vkDeviceWaitIdle (Context::Destroy)");
 
         if (m_allocator != VK_NULL_HANDLE) {
             AuditVmaZeroLeaksBeforeDestroy();

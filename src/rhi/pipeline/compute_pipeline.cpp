@@ -1,12 +1,25 @@
 #include "rhi/pipeline/compute_pipeline.h"
+
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/pipeline/shader_module.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
-#include <fstream>
+#include <string>
 #include <vector>
 
 namespace vpx::rhi {
+
+namespace {
+
+[[nodiscard]] ComputePipelineError MapShaderModuleError(ShaderModuleError err) noexcept {
+    return (err == ShaderModuleError::FileNotFound)
+        ? ComputePipelineError::ShaderFileNotFound
+        : ComputePipelineError::ShaderModuleCreationFailed;
+}
+
+} // namespace
 
 std::string_view ComputePipelineErrorToString(ComputePipelineError error) noexcept {
     switch (error) {
@@ -52,48 +65,6 @@ ComputePipeline& ComputePipeline::operator=(ComputePipeline&& other) noexcept {
     return *this;
 }
 
-std::expected<VkShaderModule, ComputePipelineError>
-ComputePipeline::CreateShaderModule(VkDevice device, const std::filesystem::path& path) noexcept {
-    if (!std::filesystem::exists(path)) {
-        VPX_LOG_ERROR(RHI, "Compute shader bytecode not found: {}", path.string());
-        return std::unexpected(ComputePipelineError::ShaderFileNotFound);
-    }
-
-    std::ifstream file(path, std::ios::ate | std::ios::binary);
-    if (!file.is_open()) {
-        VPX_LOG_ERROR(RHI, "Failed to open compute shader file: {}", path.string());
-        return std::unexpected(ComputePipelineError::ShaderFileNotFound);
-    }
-
-    size_t fileSize = static_cast<size_t>(file.tellg());
-    if (fileSize == 0 || fileSize % sizeof(uint32_t) != 0) {
-        VPX_LOG_ERROR(RHI, "Invalid SPIR-V shader bytecode size: {} bytes in {}", fileSize, path.string());
-        return std::unexpected(ComputePipelineError::ShaderModuleCreationFailed);
-    }
-
-    std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(fileSize));
-    file.close();
-
-    VkShaderModuleCreateInfo createInfo{
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-        .codeSize = fileSize,
-        .pCode = buffer.data()
-    };
-
-    VkShaderModule shaderModule = VK_NULL_HANDLE;
-    VkResult res = vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule);
-    VPX_VK_CHECK(res, "vkCreateShaderModule (Compute)");
-    if (res != VK_SUCCESS) {
-        return std::unexpected(ComputePipelineError::ShaderModuleCreationFailed);
-    }
-
-    return shaderModule;
-}
-
 std::expected<std::unique_ptr<ComputePipeline>, ComputePipelineError>
 ComputePipeline::Create(const Context& context, const ComputePipelineCreateInfo& info) noexcept {
     VPX_PROFILE_ZONE_COLOR("ComputePipeline::Create", ::vpx::profile_color::Pipeline);
@@ -113,12 +84,12 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
     m_debugName = info.debugName;
     VkDevice device = m_context->GetDevice();
 
-    // Create Compute Shader Module
-    auto shaderModuleResult = CreateShaderModule(device, info.shaderPath);
+    // Create Compute Shader Module (RAII: destroyed automatically on scope exit)
+    auto shaderModuleResult = ShaderModule::Create(device, info.shaderPath);
     if (!shaderModuleResult.has_value()) {
-        return std::unexpected(shaderModuleResult.error());
+        return std::unexpected(MapShaderModuleError(shaderModuleResult.error()));
     }
-    VkShaderModule shaderModule = shaderModuleResult.value();
+    ShaderModule shaderModule = std::move(shaderModuleResult.value());
 
     // Create Descriptor Set Layouts
     std::vector<VkDescriptorSetLayout> allLayouts = info.externalDescriptorSetLayouts;
@@ -135,11 +106,17 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
         };
 
         VkResult layoutRes = vkCreateDescriptorSetLayout(device, &setLayoutInfo, nullptr, &m_ownedDescriptorSetLayout);
-        VPX_VK_CHECK(layoutRes, "vkCreateDescriptorSetLayout (ComputePipeline");
+        VPX_VK_CHECK(layoutRes, "vkCreateDescriptorSetLayout (ComputePipeline)");
         if (layoutRes != VK_SUCCESS) {
-            vkDestroyShaderModule(device, shaderModule, nullptr);
             return std::unexpected(ComputePipelineError::DescriptorSetLayoutCreationFailed);
         }
+
+#ifndef NDEBUG
+        if (!m_debugName.empty()) {
+            const std::string setLayoutName = m_debugName + "_DescSetLayout";
+            SetDebugObjectName(device, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, m_ownedDescriptorSetLayout, setLayoutName);
+        }
+#endif
 
         allLayouts.push_back(m_ownedDescriptorSetLayout);
     }
@@ -168,7 +145,6 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
             vkDestroyDescriptorSetLayout(device, m_ownedDescriptorSetLayout, nullptr);
             m_ownedDescriptorSetLayout = VK_NULL_HANDLE;
         }
-        vkDestroyShaderModule(device, shaderModule, nullptr);
         return std::unexpected(ComputePipelineError::PipelineLayoutCreationFailed);
     }
 
@@ -184,7 +160,7 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
             .pNext = nullptr,
             .flags = 0,
             .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-            .module = shaderModule,
+            .module = shaderModule.GetHandle(),
             .pName = entryPointStr.c_str(),
             .pSpecializationInfo = nullptr
         },
@@ -196,9 +172,6 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
     res = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline);
     VPX_VK_CHECK(res, "vkCreateComputePipelines");
 
-    // Deterministic Lifecycle: Destroy temporary shader module immediately
-    vkDestroyShaderModule(device, shaderModule, nullptr);
-
     if (res != VK_SUCCESS) {
         vkDestroyPipelineLayout(device, m_layout, nullptr);
         m_layout = VK_NULL_HANDLE;
@@ -206,22 +179,13 @@ ComputePipeline::InitInternal(const Context& context, const ComputePipelineCreat
     }
 
     // Debug Naming (Pipeline & PipelineLayout)
-    if (!m_debugName.empty() && vkSetDebugUtilsObjectNameEXT != nullptr) {
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .pNext = nullptr,
-            .objectType = VK_OBJECT_TYPE_PIPELINE,
-            .objectHandle = reinterpret_cast<uint64_t>(m_pipeline),
-            .pObjectName = m_debugName.c_str()
-        };
-        vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
-
-        std::string layoutName = m_debugName + "_Layout";
-        nameInfo.objectType = VK_OBJECT_TYPE_PIPELINE_LAYOUT;
-        nameInfo.objectHandle = reinterpret_cast<uint64_t>(m_layout);
-        nameInfo.pObjectName = layoutName.c_str();
-        vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
+#ifndef NDEBUG
+    if (!m_debugName.empty()) {
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE, m_pipeline, m_debugName);
+        const std::string layoutName = m_debugName + "_Layout";
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE_LAYOUT, m_layout, layoutName);
     }
+#endif
 
     VPX_LOG_INFO(RHI, "Created Compute Pipeline [{}]", m_debugName);
     return {};

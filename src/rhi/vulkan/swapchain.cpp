@@ -1,6 +1,11 @@
-#include "core/profiler.h"
 #include "rhi/vulkan/swapchain.h"
+
+#include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
+
+#include <algorithm>
+#include <format>
 
 #include <mutex>
 
@@ -98,12 +103,15 @@ std::expected<void, SwapchainError> Swapchain::InitInternal(const SwapchainCreat
 
 bool Swapchain::ChooseSurfaceFormat(VkPhysicalDevice device, VkSurfaceKHR surface) noexcept {
     uint32_t formatCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, nullptr);
+    VkResult countRes = vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkGetPhysicalDeviceSurfaceFormatsKHR (count)");
 
-    if (formatCount == 0) return false;
+    if (countRes != VK_SUCCESS || formatCount == 0) return false;
 
     std::vector<VkSurfaceFormatKHR> formats(formatCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, formats.data());
+    VkResult listRes = vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, formats.data());
+    VPX_VK_CHECK(listRes, "vkGetPhysicalDeviceSurfaceFormatsKHR (list)");
+    if (listRes != VK_SUCCESS) return false;
 
     for (const auto& availableFormat : formats) {
         if ((availableFormat.format == VK_FORMAT_B8G8R8A8_SRGB || availableFormat.format == VK_FORMAT_R8G8B8A8_SRGB) &&
@@ -122,11 +130,17 @@ bool Swapchain::ChooseSurfaceFormat(VkPhysicalDevice device, VkSurfaceKHR surfac
 
 bool Swapchain::ChoosePresentMode(VkPhysicalDevice device, VkSurfaceKHR surface, bool vsync) noexcept {
     uint32_t modeCount = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &modeCount, nullptr);
+    VkResult countRes = vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &modeCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkGetPhysicalDeviceSurfacePresentModesKHR (count)");
 
-    std::vector<VkPresentModeKHR> presentModes(modeCount);
-    if (modeCount > 0) {
-        vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &modeCount, presentModes.data());
+    std::vector<VkPresentModeKHR> presentModes;
+    if (countRes == VK_SUCCESS && modeCount > 0) {
+        presentModes.resize(modeCount);
+        VkResult listRes = vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &modeCount, presentModes.data());
+        VPX_VK_CHECK(listRes, "vkGetPhysicalDeviceSurfacePresentModesKHR (list)");
+        if (listRes != VK_SUCCESS) {
+            presentModes.clear();
+        }
     }
 
     if (vsync) {
@@ -169,10 +183,11 @@ std::expected<void, SwapchainError> Swapchain::Recreate(uint32_t width, uint32_t
         return {};
     }
 
-    vkDeviceWaitIdle(device);
+    VPX_VK_CHECK(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (Swapchain::Recreate)");
 
     VkSurfaceCapabilitiesKHR capabilities;
     VkResult capRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_context->GetPhysicalDevice(), m_context->GetSurface(), &capabilities);
+    VPX_VK_CHECK(capRes, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     if (capRes != VK_SUCCESS) return std::unexpected(SwapchainError::SurfaceCapabilitiesFailed);
 
     ChooseExtent(capabilities, width, height);
@@ -224,6 +239,7 @@ std::expected<void, SwapchainError> Swapchain::Recreate(uint32_t width, uint32_t
     if (res != VK_SUCCESS) {
         return std::unexpected(SwapchainError::SwapchainCreationFailed);
     }
+    SetDebugObjectName(device, VK_OBJECT_TYPE_SWAPCHAIN_KHR, m_swapchain, "VanPrismX_Swapchain");
 
     if (!CreateImageViews()) return std::unexpected(SwapchainError::ImageViewCreationFailed);
     if (!CreateDepthBuffer()) return std::unexpected(SwapchainError::DepthImageCreationFailed);
@@ -236,10 +252,14 @@ bool Swapchain::CreateImageViews() noexcept {
     VkDevice device = m_context->GetDevice();
 
     uint32_t imageCount = 0;
-    vkGetSwapchainImagesKHR(device, m_swapchain, &imageCount, nullptr);
+    VkResult countRes = vkGetSwapchainImagesKHR(device, m_swapchain, &imageCount, nullptr);
+    VPX_VK_CHECK(countRes, "vkGetSwapchainImagesKHR (count)");
+    if (countRes != VK_SUCCESS || imageCount == 0) return false;
 
     std::vector<VkImage> rawImages(imageCount);
-    vkGetSwapchainImagesKHR(device, m_swapchain, &imageCount, rawImages.data());
+    VkResult listRes = vkGetSwapchainImagesKHR(device, m_swapchain, &imageCount, rawImages.data());
+    VPX_VK_CHECK(listRes, "vkGetSwapchainImagesKHR (list)");
+    if (listRes != VK_SUCCESS) return false;
 
     m_images.resize(imageCount);
 
@@ -282,6 +302,11 @@ bool Swapchain::CreateImageViews() noexcept {
         res = vkCreateSemaphore(device, &semaphoreInfo, nullptr, &m_images[i].renderFinishedSemaphore);
         VPX_VK_CHECK(res, "vkCreateSemaphore (RenderFinished)");
         if (res != VK_SUCCESS) return false;
+
+    #ifndef NDEBUG
+        SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_images[i].view, std::format("Swapchain_View_{}", i));
+        SetDebugObjectName(device, VK_OBJECT_TYPE_SEMAPHORE, m_images[i].renderFinishedSemaphore, std::format("Swapchain_RenderFinishedSem_{}", i));
+    #endif
     }
 
     return true;
@@ -339,7 +364,13 @@ bool Swapchain::CreateDepthBuffer() noexcept {
     };
 
     res = vkCreateImageView(device, &viewInfo, nullptr, &m_depthBuffer.view);
-    return res == VK_SUCCESS;
+    VPX_VK_CHECK(res, "vkCreateImageView (Swapchain Depth)");
+    if (res != VK_SUCCESS) {
+        return false;
+    }
+    SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_depthBuffer.image, "Swapchain_DepthImage");
+    SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_depthBuffer.view, "Swapchain_DepthImageView");
+    return true;
 }
 
 void Swapchain::CleanupViewsAndDepth() noexcept {
@@ -411,7 +442,7 @@ void Swapchain::Destroy() noexcept {
     VkDevice device = m_context->GetDevice();
 
     if (device != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device);
+        VPX_VK_CHECK(vkDeviceWaitIdle(device), "vkDeviceWaitIdle (Swapchain::Destroy)");
     }
 
     CleanupViewsAndDepth();

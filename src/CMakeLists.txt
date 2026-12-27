@@ -26,12 +26,14 @@ target_link_libraries(vpx_core
 
 # 2. RHI Module (Vulkan Backend)
 add_library(vpx_rhi STATIC
+    rhi/vulkan/vma_impl.cpp
     rhi/vulkan/context.cpp
     rhi/vulkan/validation.cpp
     rhi/vulkan/swapchain.cpp
     rhi/vulkan/frame_data.cpp
     rhi/vulkan/transfer_manager.cpp
     rhi/vulkan/transfer_manager_images.cpp
+    rhi/pipeline/shader_module.cpp
     rhi/pipeline/pipeline.cpp
     rhi/pipeline/compute_pipeline.cpp
     rhi/pipeline/bindless_heap.cpp
