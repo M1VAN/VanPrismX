@@ -175,6 +175,7 @@ bool Swapchain::ChooseExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint3
 }
 
 std::expected<void, SwapchainError> Swapchain::Recreate(uint32_t width, uint32_t height) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Swapchain::Recreate", ::vpx::profile_color::k_Present);
     VkDevice device = m_context->GetDevice();
 
     if (width == 0 || height == 0) {
@@ -351,7 +352,7 @@ void Swapchain::CleanupViewsAndDepth() noexcept {
 }
 
 VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* outImageIndex) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Swapchain::AcquireNextImage", ::vpx::profile_color::Present); // Profile acquisition
+    VPX_PROFILE_ZONE_COLOR("Swapchain::AcquireNextImage", ::vpx::profile_color::k_Present); // Profile acquisition
 
     return vkAcquireNextImageKHR(
         m_context->GetDevice(),
@@ -364,7 +365,7 @@ VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint3
 }
 
 VkResult Swapchain::QueuePresent(VkQueue presentQueue, uint32_t imageIndex) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Swapchain::QueuePresent", ::vpx::profile_color::Present); // Profile present latency
+    VPX_PROFILE_ZONE_COLOR("Swapchain::QueuePresent", ::vpx::profile_color::k_Present); // Profile present latency
 
     VkSemaphore renderCompleteSemaphore = m_images[imageIndex].renderFinishedSemaphore;
 

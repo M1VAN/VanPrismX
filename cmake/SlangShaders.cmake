@@ -23,6 +23,8 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/pbr.slang"
     "${SHADER_SRC_DIR}/common/ibl.slang"
     "${SHADER_SRC_DIR}/common/tonemap.slang"
+    "${SHADER_SRC_DIR}/common/meshlet_unpack.slang"
+    "${SHADER_SRC_DIR}/common/visbuffer_debug.slang"
 )
 
 if(NOT VPX_SANITIZER STREQUAL "OFF")

@@ -36,8 +36,7 @@ struct TransferManagerCreateInfo {
 
 struct BufferUploadDesc {
     VkBuffer dstBuffer = VK_NULL_HANDLE;
-    const void* srcData = nullptr;
-    size_t size = 0;
+    std::span<const std::byte> data;
     size_t dstOffset = 0;
 };
 

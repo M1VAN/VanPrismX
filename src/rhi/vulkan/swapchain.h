@@ -81,7 +81,7 @@ public:
     [[nodiscard]] VkFormat GetDepthFormat() const noexcept { return m_depthImage ? m_depthImage->GetFormat() : VK_FORMAT_D32_SFLOAT; }
 
 private:
-    std::expected<void, SwapchainError> InitInternal(const SwapchainCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, SwapchainError> InitInternal(const SwapchainCreateInfo& info) noexcept;
     bool ChooseSurfaceFormat(VkPhysicalDevice device, VkSurfaceKHR surface) noexcept;
     bool ChoosePresentMode(VkPhysicalDevice device, VkSurfaceKHR surface, bool vsync) noexcept;
     bool ChooseExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height) noexcept;

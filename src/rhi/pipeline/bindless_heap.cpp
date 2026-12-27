@@ -79,7 +79,7 @@ BindlessHeap& BindlessHeap::operator=(BindlessHeap&& other) noexcept {
 
 std::expected<std::unique_ptr<BindlessHeap>, BindlessError>
 BindlessHeap::Create(const Context& context) noexcept {
-    VPX_PROFILE_ZONE_COLOR("BindlessHeap::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("BindlessHeap::Create", ::vpx::profile_color::k_Pipeline);
 
     if (context.GetDevice() == VK_NULL_HANDLE) {
         return std::unexpected(BindlessError::InvalidContext);
@@ -344,7 +344,7 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
     if (!stagingRes.has_value()) {
         return std::unexpected(BindlessError::FallbackUploadFailed);
     }
-    stagingRes.value()->Upload(stagingBytes.data(), stagingBytes.size());
+    stagingRes.value()->Upload(std::span<const uint8_t>(stagingBytes));
 
     VkDevice device = m_context->GetDevice();
     const uint32_t graphicsFamily = m_context->GetQueueFamilies().graphics.value();
@@ -488,6 +488,7 @@ void BindlessHeap::UnregisterImmediate(TextureHandle handle) noexcept {
 }
 
 void BindlessHeap::CollectGarbage(uint64_t completedTimeline) noexcept {
+    VPX_PROFILE_ZONE_COLOR("BindlessHeap::CollectGarbage", ::vpx::profile_color::k_Renderer);
     if (m_alloc) {
         m_alloc->CollectGarbage(completedTimeline);
     }

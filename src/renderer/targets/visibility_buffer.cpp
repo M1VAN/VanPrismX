@@ -37,7 +37,7 @@ VisibilityBuffer& VisibilityBuffer::operator=(VisibilityBuffer&& other) noexcept
 
 std::expected<std::unique_ptr<VisibilityBuffer>, VisibilityBufferError>
 VisibilityBuffer::Create(const rhi::Context& context, const VisibilityBufferCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("VisibilityBuffer::Create", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("VisibilityBuffer::Create", ::vpx::profile_color::k_Renderer);
 
     if (info.width == 0 || info.height == 0) {
         VPX_LOG_ERROR(Render, "VisibilityBuffer::Create failed: Invalid Dimensions ({}x{})", info.width, info.height);
@@ -63,7 +63,7 @@ std::expected<void, VisibilityBufferError> VisibilityBuffer::CreateInternal() no
         .context = m_context,
         .width = m_extent.width,
         .height = m_extent.height,
-        .format = Format,
+        .format = k_Format,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT |
                  VK_IMAGE_USAGE_STORAGE_BIT |

@@ -1,6 +1,7 @@
 #include "renderer/scene/camera.h"
 
 #include "core/platform/input_state.h"
+#include "core/profiler.h"
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,7 @@ void Camera::SetMode(CameraMode mode) noexcept {
 }
 
 void Camera::Update(const core::InputState& input, float deltaTime) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Camera::Update", ::vpx::profile_color::k_Renderer);
     // Input Isolation: If UI wants input, ignore camera controls
     if (input.uiWantsMouse || input.uiWantsKeyboard) {
         m_isFirstMouse = true;

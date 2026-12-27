@@ -33,7 +33,7 @@ private:
 
 public:
     // Hardcoded 64-bit integer format
-    static constexpr VkFormat Format = VK_FORMAT_R32G32_UINT;
+    static constexpr VkFormat k_Format = VK_FORMAT_R32G32_UINT;
 
     explicit VisibilityBuffer(PrivateToken) noexcept;
     ~VisibilityBuffer() { Destroy(); }
@@ -64,7 +64,7 @@ public:
     // Getters
     [[nodiscard]] VkImage GetImage() const noexcept { return m_image ? m_image->GetHandle() : VK_NULL_HANDLE; }
     [[nodiscard]] VkImageView GetImageView() const noexcept { return m_image ? m_image->GetView() : VK_NULL_HANDLE; }
-    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return Format; }
+    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return k_Format; }
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] uint32_t GetWidth() const noexcept { return m_extent.width; }
     [[nodiscard]] uint32_t GetHeight() const noexcept { return m_extent.height; }

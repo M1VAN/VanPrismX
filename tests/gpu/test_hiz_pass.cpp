@@ -150,7 +150,7 @@ void RunHiZReductionTest(
         .debugName = "HiZTest_DepthStaging"
     });
     ASSERT_TRUE(stagingRes.has_value());
-    stagingRes.value()->Upload(depthPixels.data(), depthBytes);
+    stagingRes.value()->Upload(std::span<const float>(depthPixels));
 
     ASSERT_TRUE(GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
         const VkImageSubresourceRange depthRange{
@@ -361,7 +361,7 @@ TEST_F(GpuTest, HiZPassMultiFrameReuseTransitionsCleanlyUnderSyncVal) {
 
     const auto runFrame = [&](float fillDepth) {
         std::vector<float> pixels(pixelCount, fillDepth);
-        stagingRes.value()->Upload(pixels.data(), pixels.size() * sizeof(float));
+        stagingRes.value()->Upload(std::span<const float>(pixels));
 
         ASSERT_TRUE(GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
             const VkImageSubresourceRange depthRange{

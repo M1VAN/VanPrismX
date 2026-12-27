@@ -1,6 +1,7 @@
 #include "rhi/vulkan/context.h"
 
 #include "core/logging.h"
+#include "core/profiler.h"
 #include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/physical_device_selector.h"
 #include "rhi/vulkan/vk_check.h"
@@ -106,6 +107,7 @@ Context::Create(const ContextCreateInfo& info) noexcept {
 }
 
 std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo& info) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Context::InitInternal", ::vpx::profile_color::k_Pipeline);
     m_headless = (info.window == nullptr);
     m_externalValidationErrorCounter = info.validationErrorCounter;
     if (volkInitialize() != VK_SUCCESS) {

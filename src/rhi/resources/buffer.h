@@ -5,11 +5,15 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 namespace vpx::rhi {
 
@@ -59,12 +63,19 @@ public:
     void Destroy() noexcept;
 
     // CPU Upload / Readback Cache Sync (for Host-Visible Buffers)
-    void Upload(const void* data, size_t size, size_t offset = 0) noexcept;
+    void Upload(std::span<const std::byte> data, size_t offset = 0) noexcept;
     void Invalidate(size_t size, size_t offset = 0) const noexcept;
 
     template <typename T>
+        requires (!std::same_as<std::remove_cv_t<T>, std::byte> && std::is_trivially_copyable_v<T>)
     void Upload(std::span<const T> data, size_t offset = 0) noexcept {
-        Upload(data.data(), data.size_bytes(), offset);
+        Upload(std::as_bytes(data), offset);
+    }
+
+    template <typename T>
+        requires (!std::is_pointer_v<T> && std::is_trivially_copyable_v<T> && !std::ranges::borrowed_range<T>)
+    void UploadValue(const T& value, size_t offset = 0) noexcept {
+        Upload(std::as_bytes(std::span<const T, 1>{ &value, 1u }), offset);
     }
 
     // Getters
@@ -76,7 +87,7 @@ public:
     [[nodiscard]] bool IsHostVisible() const noexcept { return m_mappedData != nullptr; }
 
 private:
-    std::expected<void, BufferError> InitInternal(const BufferCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, BufferError> InitInternal(const BufferCreateInfo& info) noexcept;
 
     const Context* m_context = nullptr;
     VkBuffer m_buffer = VK_NULL_HANDLE;

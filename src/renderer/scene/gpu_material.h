@@ -9,12 +9,12 @@
 
 namespace vpx::renderer {
 
-namespace MaterialFlags {
+namespace material_flags {
     constexpr uint32_t k_AlphaMask      = 1u << 0;
     constexpr uint32_t k_DoubleSided    = 1u << 1;
     constexpr uint32_t k_Unlit          = 1u << 2;
     constexpr uint32_t k_NormalMapIsBC5 = 1u << 3;
-} // namespace MaterialFlags
+} // namespace material_flags
 
 // 96-byte GPU PBR Material (matches src/shaders/common/gpu_types.slang under -fvk-use-scalar-layout)
 struct alignas(16) GpuMaterial {

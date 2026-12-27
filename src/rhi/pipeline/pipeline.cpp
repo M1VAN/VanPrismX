@@ -60,7 +60,7 @@ Pipeline& Pipeline::operator=(Pipeline&& other) noexcept {
 
 std::expected<std::unique_ptr<Pipeline>, PipelineError>
 Pipeline::Create(const Context& context, const PipelineCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Pipeline::Create", ::vpx::profile_color::Pipeline); // Profile compilation time
+    VPX_PROFILE_ZONE_COLOR("Pipeline::Create", ::vpx::profile_color::k_Pipeline); // Profile compilation time
     if (context.GetDevice() == VK_NULL_HANDLE) {
         VPX_LOG_ERROR(RHI, "Pipeline::Create failed: Invalid context (null VkDevice)");
         return std::unexpected(PipelineError::InvalidContext);

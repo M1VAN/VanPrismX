@@ -26,7 +26,7 @@ MeshletModel::UploadAndRegisterTextures(
     const BakedMeshletScene& baked,
     std::vector<GpuMaterial>& resolvedMaterials
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadAndRegisterTextures", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadAndRegisterTextures", ::vpx::profile_color::k_GpuMesh);
 
     rhi::ImageTransferReceipt imgReceipt{};
     if (bindlessHeap == nullptr || baked.textures.empty()) {
@@ -120,7 +120,7 @@ MeshletModel::UploadAndRegisterTextures(
             case MaterialTextureChannel::Normal:
                 mat.normalTexIdx = slot;
                 if (bakedIsBC5[ref.bakedTextureIndex]) {
-                    mat.flags |= MaterialFlags::k_NormalMapIsBC5;
+                    mat.flags |= material_flags::k_NormalMapIsBC5;
                 }
                 break;
             case MaterialTextureChannel::Orm:       mat.ormTexIdx = slot; break;

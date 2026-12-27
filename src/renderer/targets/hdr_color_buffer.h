@@ -32,7 +32,7 @@ private:
     struct PrivateToken { explicit PrivateToken() = default; };
 
 public:
-    static constexpr VkFormat Format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    static constexpr VkFormat k_Format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
     explicit HdrColorBuffer(PrivateToken) noexcept;
     ~HdrColorBuffer() { Destroy(); }
@@ -55,7 +55,7 @@ public:
     // Getters
     [[nodiscard]] VkImage GetImage() const noexcept { return m_image ? m_image->GetHandle() : VK_NULL_HANDLE; }
     [[nodiscard]] VkImageView GetImageView() const noexcept { return m_image ? m_image->GetView() : VK_NULL_HANDLE; }
-    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return Format; }
+    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return k_Format; }
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] uint32_t GetWidth() const noexcept { return m_extent.width; }
     [[nodiscard]] uint32_t GetHeight() const noexcept { return m_extent.height; }

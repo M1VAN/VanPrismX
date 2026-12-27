@@ -87,7 +87,7 @@ void MeshletCuller::Destroy() noexcept {
 
 std::expected<std::unique_ptr<MeshletCuller>, MeshletCullerError>
 MeshletCuller::Create(const rhi::Context& context, const MeshletCullerCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletCuller::Create", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("MeshletCuller::Create", ::vpx::profile_color::k_Renderer);
 
     auto culler = std::make_unique<MeshletCuller>(PrivateToken{});
     auto initRes = culler->InitInternal(context, info);
@@ -274,6 +274,7 @@ MeshletCuller::AllocateIdBuffers(const rhi::Context& context, uint32_t capacity)
 }
 
 std::expected<void, MeshletCullerError> MeshletCuller::EnsureCapacity(uint32_t totalMeshlets) noexcept {
+    VPX_PROFILE_ZONE_COLOR("MeshletCuller::EnsureCapacity", ::vpx::profile_color::k_Renderer);
     // Bit 31 of visData.x encodes the Phase 2 debug tag (0xFFFFFFFF is sky sentinel).
     constexpr uint32_t k_MaxTaggedMeshlets = 0x7FFFFFFFu;
     if (totalMeshlets >= k_MaxTaggedMeshlets) {
@@ -318,6 +319,7 @@ const GpuCullingOutputs& MeshletCuller::ReadbackTelemetry(uint32_t frameIndex) n
 }
 
 uint32_t MeshletCuller::UpdateCullingParams(uint32_t frameIndex, const Camera& camera) noexcept {
+    VPX_PROFILE_ZONE_COLOR("MeshletCuller::UpdateCullingParams", ::vpx::profile_color::k_Renderer);
     GpuCullingParams currentParams{ .cameraPos = glm::vec4(camera.GetPosition(), 1.0f) };
     const auto planes = camera.GetFrustumPlanes();
     std::ranges::copy(planes, currentParams.frustumPlanes);
@@ -326,9 +328,8 @@ uint32_t MeshletCuller::UpdateCullingParams(uint32_t frameIndex, const Camera& c
         m_frozenCullingParams = currentParams;
     }
 
-    m_cullingParamsBuffer->Upload(
-        &m_frozenCullingParams,
-        sizeof(GpuCullingParams),
+    m_cullingParamsBuffer->UploadValue(
+        m_frozenCullingParams,
         static_cast<size_t>(frameIndex) * sizeof(GpuCullingParams)
     );
 
@@ -400,7 +401,7 @@ void MeshletCuller::RecordPhase1Cull(
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("MeshletCuller::RecordPhase1Cull", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("MeshletCuller::RecordPhase1Cull", ::vpx::profile_color::k_Compute);
     VPX_GPU_PROFILE_ZONE(gpuProfileCtx, cmd, "Phase 1 Compute Cull");
 
     // Pre-fill execution barrier (B0): wait for prior frame's mesh/compute reads of single-buffered
@@ -540,7 +541,7 @@ void MeshletCuller::RecordPhase2Cull(
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("MeshletCuller::RecordPhase2Cull", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("MeshletCuller::RecordPhase2Cull", ::vpx::profile_color::k_Compute);
     VPX_GPU_PROFILE_ZONE(gpuProfileCtx, cmd, "Phase 2 Compute Cull");
 
     // Barrier B4b:

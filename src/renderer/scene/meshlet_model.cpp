@@ -140,7 +140,7 @@ MeshletModel::CreateFromBakedScene(
     rhi::BindlessHeap* bindlessHeap,
     const BakedMeshletScene& baked
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletModel::CreateFromBakedScene", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletModel::CreateFromBakedScene", ::vpx::profile_color::k_GpuMesh);
 
     if (baked.meshletData.positions.empty() || baked.meshletData.meshlets.empty()) {
         VPX_LOG_ERROR(Render, "CreateFromBakedScene failed: Empty meshlet data");
@@ -202,7 +202,7 @@ MeshletModel::CreateFromData(
     const MeshletData& data,
     std::string_view debugName
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletModel::CreateFromData", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletModel::CreateFromData", ::vpx::profile_color::k_GpuMesh);
 
     if (data.positions.empty() || data.meshlets.empty()) {
         VPX_LOG_ERROR(Render, "CreateFromData failed: Empty meshlet data provided");
@@ -236,7 +236,7 @@ MeshletModel::LoadFromFile(
     const std::filesystem::path& gltfPath,
     core::JobSystem* jobSystem
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletModel::LoadFromFile", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletModel::LoadFromFile", ::vpx::profile_color::k_GpuMesh);
 
     auto bakedRes = BakeFromFile(gltfPath, jobSystem, context.GetGpuInfo().textureCompressionBC);
     if (!bakedRes.has_value()) {
@@ -265,7 +265,7 @@ MeshletModel::UploadGpuBuffers(
     const MeshletData& data,
     std::span<const GpuMaterial> materials
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadGpuBuffers", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadGpuBuffers", ::vpx::profile_color::k_GpuMesh);
 
     m_totalMeshlets = static_cast<uint32_t>(data.meshlets.size());
     m_totalVertices = static_cast<uint32_t>(data.positions.size());
@@ -325,13 +325,13 @@ MeshletModel::UploadGpuBuffers(
     } else return std::unexpected(res.error());
 
     const std::array<rhi::BufferUploadDesc, 7> uploads = {{
-        { m_vertexPositionBuffer->GetHandle(),   data.positions.data(),        posBytes,             0 },
-        { m_vertexAttributeBuffer->GetHandle(),  data.attributes.data(),       attrBytes,            0 },
-        { m_meshletBuffer->GetHandle(),          data.meshlets.data(),         meshletBytes,         0 },
-        { m_meshletVerticesBuffer->GetHandle(),  data.meshletVertices.data(),  meshletVertexBytes,   0 },
-        { m_meshletTrianglesBuffer->GetHandle(), data.meshletTriangles.data(), meshletTriangleBytes, 0 },
-        { m_meshletBoundsBuffer->GetHandle(),    data.bounds.data(),           boundsBytes,          0 },
-        { m_materialBuffer->GetHandle(),         materials.data(),             materialBytes,        0 }
+        { m_vertexPositionBuffer->GetHandle(),   std::as_bytes(std::span(data.positions)),        0 },
+        { m_vertexAttributeBuffer->GetHandle(),  std::as_bytes(std::span(data.attributes)),       0 },
+        { m_meshletBuffer->GetHandle(),          std::as_bytes(std::span(data.meshlets)),         0 },
+        { m_meshletVerticesBuffer->GetHandle(),  std::as_bytes(std::span(data.meshletVertices)),  0 },
+        { m_meshletTrianglesBuffer->GetHandle(), std::as_bytes(std::span(data.meshletTriangles)), 0 },
+        { m_meshletBoundsBuffer->GetHandle(),    std::as_bytes(std::span(data.bounds)),           0 },
+        { m_materialBuffer->GetHandle(),         std::as_bytes(materials),                        0 }
     }};
 
     auto transferRes = transferManager.UploadBuffers(uploads);

@@ -1,6 +1,7 @@
 // VanPrismX - Alpha-Mask Visibility Pass Fragment Shader (Hardware-Derivative Cutout Discard)
 import common.gpu_types;
 import common.bindless;
+import common.barycentrics;
 
 [[vk::push_constant]]
 MeshletPushConstants pushConstants;
@@ -23,11 +24,7 @@ FragmentOutput main(MaskFragmentInput input) {
     GpuMaterial* materials = (GpuMaterial*)frame->materialsAddr;
     GpuMaterial mat = materials[input.materialIndex];
 
-    // Apply KHR_texture_transform: R(rot) * S(scale) * uv + offset
-    float c = cos(mat.uvRotation);
-    float s = sin(mat.uvRotation);
-    float2 scaledUv = input.uv * mat.uvScale;
-    float2 uv = float2(c * scaledUv.x + s * scaledUv.y, -s * scaledUv.x + c * scaledUv.y) + mat.uvOffset;
+    float2 uv = TransformUV(input.uv, mat.uvOffset, mat.uvScale, mat.uvRotation);
 
     float alpha = SampleBindless2D(mat.baseColorTexIdx, mat.samplerIdx, uv).a * mat.baseColorFactor.a;
     if (alpha < mat.alphaCutoff) {

@@ -200,7 +200,7 @@ void ExtractMeshes(const fastgltf::Asset& asset, GltfModel& outModel) noexcept {
 
             auto posIt = srcPrim.findAttribute("POSITION");
             if (posIt == srcPrim.attributes.end()) {
-                VPX_LOG_WARN(Render, "Primitive in mesh '{}' missing POSITION attribute, skipping", srcMesh.name);
+                VPX_LOG_WARN(Asset, "Primitive in mesh '{}' missing POSITION attribute, skipping", srcMesh.name);
                 continue;
             }
 
@@ -325,14 +325,14 @@ std::expected<GltfModel, GltfError> GltfLoader::LoadFromFile(const std::filesyst
     VPX_PROFILE_ZONE_NAMED("GltfLoader::LoadFromFile");
 
     if (!std::filesystem::exists(path)) {
-        VPX_LOG_ERROR(Render, "glTF file does not exist: {}", path.string());
+        VPX_LOG_ERROR(Asset, "glTF file does not exist: {}", path.string());
         return std::unexpected(GltfError::FileNotFound);
     }
 
     // 1. Open Memory-Mapped Buffer (zero-copy mmap)
     auto dataBuffer = fastgltf::MappedGltfFile::FromPath(path);
     if (!dataBuffer) {
-        VPX_LOG_ERROR(Render, "fastgltf failed to open buffer for: {}", path.string());
+        VPX_LOG_ERROR(Asset, "fastgltf failed to open buffer for: {}", path.string());
         return std::unexpected(GltfError::InvalidPath);
     }
 
@@ -346,18 +346,18 @@ std::expected<GltfModel, GltfError> GltfLoader::LoadFromFile(const std::filesyst
         fastgltf::Extensions::KHR_materials_unlit;
 
     fastgltf::Parser parser(k_Extensions);
-    constexpr auto options = fastgltf::Options::LoadExternalBuffers |
-                             fastgltf::Options::GenerateMeshIndices;
+    constexpr auto k_Options = fastgltf::Options::LoadExternalBuffers |
+                               fastgltf::Options::GenerateMeshIndices;
 
-    auto assetResult = parser.loadGltf(dataBuffer.get(), path.parent_path(), options);
+    auto assetResult = parser.loadGltf(dataBuffer.get(), path.parent_path(), k_Options);
     if (!assetResult) {
-        VPX_LOG_ERROR(Render, "fastgltf parsing error in '{}': error code {}", path.string(), fastgltf::to_underlying(assetResult.error()));
+        VPX_LOG_ERROR(Asset, "fastgltf parsing error in '{}': error code {}", path.string(), fastgltf::to_underlying(assetResult.error()));
         return std::unexpected(GltfError::ParseFailed);
     }
 
     auto& asset = assetResult.get();
     if (asset.meshes.empty()) {
-        VPX_LOG_WARN(Render, "glTF file has 0 meshes: {}", path.string());
+        VPX_LOG_WARN(Asset, "glTF file has 0 meshes: {}", path.string());
         return std::unexpected(GltfError::NoMeshesFound);
     }
 
@@ -370,7 +370,7 @@ std::expected<GltfModel, GltfError> GltfLoader::LoadFromFile(const std::filesyst
     ExtractMeshes(asset, outModel);
     ExtractSceneGraph(asset, outModel);
 
-    VPX_LOG_INFO(Render, "Loaded glTF Model '{}' (Meshes: {}, Nodes: {}, Materials: {}, Textures: {}, Images: {})",
+    VPX_LOG_INFO(Asset, "Loaded glTF Model '{}' (Meshes: {}, Nodes: {}, Materials: {}, Textures: {}, Images: {})",
                  outModel.name, outModel.meshes.size(), outModel.nodes.size(),
                  outModel.materials.size(), outModel.textures.size(), outModel.images.size());
     return outModel;

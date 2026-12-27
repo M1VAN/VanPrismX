@@ -91,7 +91,7 @@ HiZPyramid::Create(
     rhi::BindlessHeap& bindlessHeap,
     const HiZPyramidCreateInfo& info
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("HiZPyramid::Create", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("HiZPyramid::Create", ::vpx::profile_color::k_Renderer);
 
     if (info.screenWidth == 0 || info.screenHeight == 0) {
         VPX_LOG_ERROR(Render, "HiZPyramid::Create failed: invalid dimensions ({}x{})",
@@ -124,7 +124,7 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
     const VkImageCreateInfo imageInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = Format,
+        .format = k_Format,
         .extent = { .width = m_extent.width, .height = m_extent.height, .depth = 1 },
         .mipLevels = m_mipCount,
         .arrayLayers = 1,
@@ -160,7 +160,7 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = m_image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = Format,
+        .format = k_Format,
         .subresourceRange = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel = 0,
@@ -186,7 +186,7 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = m_image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = Format,
+            .format = k_Format,
             .subresourceRange = {
                 .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                 .baseMipLevel = mip,
@@ -221,7 +221,7 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
 
 std::expected<void, HiZPyramidError>
 HiZPyramid::Resize(uint32_t screenWidth, uint32_t screenHeight) noexcept {
-    VPX_PROFILE_ZONE_COLOR("HiZPyramid::Resize", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("HiZPyramid::Resize", ::vpx::profile_color::k_Renderer);
 
     if (!m_context || !m_bindlessHeap) {
         VPX_LOG_ERROR(Render, "HiZPyramid::Resize called on uninitialized or destroyed instance");

@@ -1,5 +1,6 @@
 // VanPrismX - Opaque Visibility Pass Direct Mesh Shader (Position-Only Stream 0 Fetch)
 import common.gpu_types;
+import common.meshlet_unpack;
 
 [[vk::push_constant]]
 MeshletPushConstants pushConstants;
@@ -68,30 +69,13 @@ void main(
             break;
         }
 
-        uint batchByteOffset = meshlet.triangleOffset + (batchTriStart * 3u);
-        uint baseWordIdx = batchByteOffset >> 2u;
-        uint baseByteRem = batchByteOffset & 3u;
-
-        uint remainingTris = min(32u, triangleCount - batchTriStart);
-        uint validWords = (baseByteRem + (remainingTris * 3u) + 3u) >> 2u;
-
-        uint loadedWord = (threadID < validWords) ? triWords[baseWordIdx + threadID] : 0u;
-
-        uint localByte = baseByteRem + (threadID * 3u);
-        uint wordLane  = localByte >> 2u;
-        uint byteShift = (localByte & 3u) << 3u;
-
-        uint wLo = WaveReadLaneAt(loadedWord, wordLane);
-        uint wHi = WaveReadLaneAt(loadedWord, wordLane + 1u);
-        uint packedTri = (byteShift == 0u) ? wLo : ((wLo >> byteShift) | (wHi << (32u - byteShift)));
+        uint3 tri = UnpackMeshletTriangleWarp(
+            triWords, meshlet.triangleOffset, triangleCount, batchTriStart, threadID
+        );
 
         uint triIdx = batchTriStart + threadID;
         if (triIdx < triangleCount) {
-            triangles[triIdx] = uint3(
-                packedTri & 0xFFu,
-                (packedTri >> 8u) & 0xFFu,
-                (packedTri >> 16u) & 0xFFu
-            );
+            triangles[triIdx] = tri;
             primitives[triIdx].primitiveID = triIdx;
         }
     }
