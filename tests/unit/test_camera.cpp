@@ -1,5 +1,7 @@
 #include "renderer/scene/camera.h"
 
+#include "core/platform/input_state.h"
+
 #include <gtest/gtest.h>
 #include <glm/glm.hpp>
 
@@ -129,6 +131,52 @@ TEST(CameraTest, OrbitToFlyTransitionPreservesPositionAndForward) {
         EXPECT_LT(glm::length(steepCam.GetPosition() - steepPos), 1e-5f);
         EXPECT_GT(glm::dot(steepCam.GetForward(), steepFwd), 0.999f);
     }
+}
+
+TEST(CameraTest, InputStateDrivesOrbitPanZoomFlyAndUiCaptureSuppression) {
+    vpx::renderer::Camera cam({
+        .mode = vpx::renderer::CameraMode::Orbit,
+        .position = { 0.0f, 0.0f, 4.0f },
+        .target = { 0.0f, 0.0f, 0.0f },
+        .moveSpeed = 4.0f,
+        .mouseSensitivity = 0.5f,
+        .zoomSpeed = 1.0f
+    });
+
+    // Seed initial mouse cursor (first sample initializes m_lastMouse)
+    vpx::core::InputState seed{ .cursorX = 100.0, .cursorY = 100.0 };
+    cam.Update(seed, 0.016f);
+
+    // 1. UI capture suppresses camera movement & zoom
+    const glm::vec3 posBeforeUi = cam.GetPosition();
+    vpx::core::InputState uiCaptured{
+        .cursorX = 180.0,
+        .cursorY = 120.0,
+        .scrollDeltaY = 2.0f,
+        .mouseLeft = true,
+        .uiWantsMouse = true
+    };
+    cam.Update(uiCaptured, 0.016f);
+    EXPECT_LT(glm::length(cam.GetPosition() - posBeforeUi), 1e-5f);
+
+    // 2. Orbit zoom moves closer to target along -m_forward without flipping sides
+    vpx::core::InputState zoomIn{ .cursorX = 180.0, .cursorY = 120.0, .scrollDeltaY = 1.0f };
+    cam.Update(zoomIn, 0.016f);
+    EXPECT_NEAR(cam.GetPosition().z, 3.0f, 1e-4f);
+
+    // 3. Orbit middle-drag pans both position and target
+    const glm::vec3 targetBeforePan = cam.GetTarget();
+    vpx::core::InputState panDrag{ .cursorX = 220.0, .cursorY = 100.0, .mouseMiddle = true };
+    cam.Update(panDrag, 0.016f);
+    EXPECT_GT(glm::length(cam.GetTarget() - targetBeforePan), 1e-4f);
+
+    // 4. Fly mode WASD translates forward along m_forward
+    cam.SetMode(vpx::renderer::CameraMode::Fly);
+    const glm::vec3 posBeforeFly = cam.GetPosition();
+    const glm::vec3 fwdFly = cam.GetForward();
+    vpx::core::InputState flyForward{ .cursorX = 220.0, .cursorY = 100.0, .keyW = true };
+    cam.Update(flyForward, 0.5f); // 4.0 * 0.5 = 2.0 units
+    EXPECT_NEAR(glm::length((cam.GetPosition() - posBeforeFly) - (fwdFly * 2.0f)), 0.0f, 1e-4f);
 }
 
 } // namespace

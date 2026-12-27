@@ -33,7 +33,6 @@ std::string_view RendererErrorToString(RendererError error) noexcept {
         case RendererError::SwapchainCreationFailed: return "Vulkan Swapchain Creation Failed";
         case RendererError::FrameManagerCreationFailed: return "FrameManager Creation Failed";
         case RendererError::PipelineCreationFailed: return "Pipeline Creation Failed";
-        case RendererError::UiCreationFailed: return "ImGuiLayer Creation Failed";
         case RendererError::FrameBeginFailed: return "Frame Begin Failed";
         case RendererError::SubmitFailed: return "Queue Submit Failed";
     }
@@ -58,7 +57,6 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
-    , m_imguiLayer(std::move(other.m_imguiLayer))
     , m_tracyGpuCtx(other.m_tracyGpuCtx)
     , m_dfgLut(std::move(other.m_dfgLut))
     , m_model(std::move(other.m_model))
@@ -114,7 +112,6 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_resolvePass = std::move(other.m_resolvePass);
         m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
-        m_imguiLayer = std::move(other.m_imguiLayer);
         m_tracyGpuCtx = other.m_tracyGpuCtx;
         m_dfgLut = std::move(other.m_dfgLut);
 
@@ -202,10 +199,7 @@ void Renderer::Shutdown() noexcept {
     m_toneMapPass.reset();
     m_uiPass.reset();
 
-    // 5. Destroy ImGui UI Layer (frees ImGui descriptor pool and fonts)
-    m_imguiLayer.reset();
-
-    // 6. Destroy Frame Manager & Transfer Manager (frees timeline semaphores, command pools, staging ring)
+    // 5. Destroy Frame Manager & Transfer Manager (frees timeline semaphores, command pools, staging ring)
     m_frameManager.reset();
     m_transferManager.reset();
 
@@ -259,6 +253,7 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     // 1. Initialize Vulkan 1.3 Context
     rhi::ContextCreateInfo contextInfo{
         .window = m_window,
+        .requiredInstanceExtensions = m_window ? m_window->GetRequiredVulkanInstanceExtensions() : std::span<const char* const>{},
         .appName = info.appName,
         .enableValidationLayers = info.enableValidationLayers,
         .forceValidationInRelease = info.forceValidationInRelease,
@@ -459,26 +454,8 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     }
     m_culler = std::move(cullerRes.value());
 
-    // 6. Initialize Dear ImGui UI Layer
-    ui::UiCreateInfo uiInfo{
-        .window = m_window,
-        .context = m_context.get(),
-        .swapchain = m_swapchain.get(),
-        .enableDarkTheme = true,
-        .enableDocking = true,
-        .enableViewports = false
-    };
-
-    auto uiResult = ui::ImGuiLayer::Create(uiInfo);
-    if (!uiResult.has_value()) {
-        VPX_LOG_FATAL(Render, "Failed to create ImGuiLayer: {}", ui::UiErrorToString(uiResult.error()));
-        return std::unexpected(RendererError::UiCreationFailed);
-    }
-    m_imguiLayer = std::move(uiResult.value());
-
-    // Initialize UI Pass
+    // 6. Initialize UI Pass (non-owning callback supplied per frame by app/)
     auto uiPassRes = UiPass::Create(*m_context, {
-        .imguiLayer = m_imguiLayer.get(),
         .debugName = "ImGuiUiPass"
     });
     if (!uiPassRes.has_value()) {
@@ -504,7 +481,10 @@ std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateIn
     return {};
 }
 
-std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
+std::expected<bool, RendererError> Renderer::DrawFrame(
+    const core::InputState& input,
+    UiRecordCallback uiCallback
+) noexcept {
     VPX_PROFILE_ZONE_COLOR("Renderer::DrawFrame", ::vpx::profile_color::Renderer);
 
     UpdateTimings();
@@ -586,8 +566,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         m_culler->ReadbackTelemetry(currentFrameIndex);
     }
 
-    float deltaTime = m_frameTimeMs * 0.001f;
-    UpdateCameraAndUi(deltaTime);
+    const float deltaTime = m_frameTimeMs * 0.001f;
+    m_camera.Update(input, deltaTime);
 
     // Ensure culler ID buffers fit active model BEFORE AcquireNextImage so growth/failure
     // cannot leave an acquired swapchain image or signaled semaphore orphaned.
@@ -749,7 +729,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame() noexcept {
         cullingFlags,
         runCulling,
         runTwoPhase,
-        buildEndOfFrameHiZ
+        buildEndOfFrameHiZ,
+        uiCallback
     );
 
     // 5. Submit Frame to Graphics Queue
@@ -846,88 +827,84 @@ void Renderer::UpdateTimings() noexcept {
     m_totalTime += m_frameTimeMs * 0.001f;
 }
 
-void Renderer::UpdateCameraAndUi(float deltaTime) noexcept {
-    // Begin ImGui frame BEFORE m_camera.Update() so io.MouseWheel and WantCapture*
-    // are populated for the current frame (ImGui::EndFrame() resets io.MouseWheel to 0).
-    m_imguiLayer->BeginFrame();
-
-    if (m_window) {
-        m_camera.Update(*m_window, deltaTime);
+RendererStats Renderer::GetStats() const noexcept {
+    RendererStats stats{};
+    stats.frameTimeMs = m_frameTimeMs;
+    stats.fps = m_fps;
+    if (m_context) {
+        const auto& gpuInfo = m_context->GetGpuInfo();
+        stats.vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
+        stats.gpuName = gpuInfo.name;
     }
+    stats.cameraPosition = m_camera.GetPosition();
+    stats.cameraTarget = m_camera.GetTarget();
+    stats.totalMeshlets = m_model ? m_model->GetTotalMeshlets() : 0u;
+    if (m_culler) {
+        const auto& telemetry = m_culler->GetLastTelemetry();
+        stats.visibleMeshlets = telemetry.visibleMeshlets;
+        stats.frustumCulled = telemetry.frustumCulled;
+        stats.coneCulled = telemetry.coneCulled;
+        stats.phase1Occluded = telemetry.phase1Occluded;
+        stats.phase1Visible = telemetry.phase1Visible;
+        stats.phase2Rescued = telemetry.phase2Rescued;
+    }
+    if (m_hizPyramid) {
+        stats.hizWidth = m_hizPyramid->GetWidth();
+        stats.hizHeight = m_hizPyramid->GetHeight();
+        stats.hizMipCount = m_hizPyramid->GetMipCount();
+    }
+    stats.historyValid = m_historyValid;
+    return stats;
+}
 
-    const glm::vec3& camPos = m_camera.GetPosition();
-    const glm::vec3& camTarget = m_camera.GetTarget();
-
-    ui::CameraDiagnosticsInfo camInfo{
-        .mode = (m_camera.GetMode() == CameraMode::Orbit) ? 0 : 1,
-        .posX = camPos.x,
-        .posY = camPos.y,
-        .posZ = camPos.z,
-        .targetX = camTarget.x,
-        .targetY = camTarget.y,
-        .targetZ = camTarget.z,
-        .moveSpeed = m_camera.GetMoveSpeed(),
-        .mouseSensitivity = m_camera.GetSensitivity(),
-        .requestReset = false
-    };
-
-    auto& cullerSettings = m_culler->GetSettings();
-    const auto& telemetry = m_culler->GetLastTelemetry();
-    ui::CullingDiagnosticsInfo cullingInfo{
-        .totalMeshlets = m_model ? m_model->GetTotalMeshlets() : 0u,
-        .visibleMeshlets = telemetry.visibleMeshlets,
-        .frustumCulled = telemetry.frustumCulled,
-        .coneCulled = telemetry.coneCulled,
-        .phase1Occluded = telemetry.phase1Occluded,
-        .phase1Visible = telemetry.phase1Visible,
-        .phase2Rescued = telemetry.phase2Rescued,
-        .hizWidth = m_hizPyramid ? m_hizPyramid->GetWidth() : 0u,
-        .hizHeight = m_hizPyramid ? m_hizPyramid->GetHeight() : 0u,
-        .hizMipCount = m_hizPyramid ? m_hizPyramid->GetMipCount() : 0u,
-        .historyValid = m_historyValid,
-        .enableFrustum = cullerSettings.enableFrustum,
-        .enableCone = cullerSettings.enableCone,
-        .enableHiZ = m_enableHiZ,
-        .enableTwoPhase = m_enableTwoPhase,
-        .freezeCullingView = cullerSettings.freezeView
-    };
-
-    ui::RenderDiagnosticsInfo renderInfo{
+RendererSettings Renderer::GetSettings() const noexcept {
+    RendererSettings settings{
+        .cameraMoveSpeed = m_camera.GetMoveSpeed(),
+        .cameraSensitivity = m_camera.GetSensitivity(),
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
         .hizMipPreview = m_hizMipPreview,
-        .hizMipCount = m_hizPyramid ? m_hizPyramid->GetMipCount() : 0u
+        .cameraMode = m_camera.GetMode(),
+        .requestCameraReset = false,
+        .enableHiZ = m_enableHiZ,
+        .enableTwoPhase = m_enableTwoPhase
     };
+    if (m_culler) {
+        const auto& cullerSettings = m_culler->GetSettings();
+        settings.enableFrustum = cullerSettings.enableFrustum;
+        settings.enableCone = cullerSettings.enableCone;
+        settings.freezeCullingView = cullerSettings.freezeView;
+    }
+    return settings;
+}
 
-    const auto& gpuInfo = m_context->GetGpuInfo();
-    double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    m_imguiLayer->DrawDiagnostics(m_frameTimeMs, m_fps, vramGB, gpuInfo.name, &camInfo, &cullingInfo, &renderInfo);
-    m_imguiLayer->EndFrame();
+void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
+    m_debugMode = settings.debugMode;
+    m_toneMapMode = settings.toneMapMode;
+    m_exposureEV = settings.exposureEV;
+    m_hizMipPreview = settings.hizMipPreview;
 
-    m_debugMode = renderInfo.debugMode;
-    m_toneMapMode = renderInfo.toneMapMode;
-    m_exposureEV = renderInfo.exposureEV;
-    m_hizMipPreview = renderInfo.hizMipPreview;
-
-    if (!m_enableHiZ && cullingInfo.enableHiZ) {
+    if (!m_enableHiZ && settings.enableHiZ) {
         InvalidateHiZHistory();
     }
-    m_enableHiZ = cullingInfo.enableHiZ;
-    m_enableTwoPhase = cullingInfo.enableTwoPhase;
+    m_enableHiZ = settings.enableHiZ;
+    m_enableTwoPhase = settings.enableTwoPhase;
 
-    cullerSettings.enableFrustum = cullingInfo.enableFrustum;
-    cullerSettings.enableCone = cullingInfo.enableCone;
-    cullerSettings.freezeView = cullingInfo.freezeCullingView;
-
-    CameraMode selectedMode = (camInfo.mode == 0) ? CameraMode::Orbit : CameraMode::Fly;
-    if (selectedMode != m_camera.GetMode()) {
-        m_camera.SetMode(selectedMode);
+    if (m_culler) {
+        auto& cullerSettings = m_culler->GetSettings();
+        cullerSettings.enableFrustum = settings.enableFrustum;
+        cullerSettings.enableCone = settings.enableCone;
+        cullerSettings.freezeView = settings.freezeCullingView;
     }
-    m_camera.SetMoveSpeed(camInfo.moveSpeed);
-    m_camera.SetSensitivity(camInfo.mouseSensitivity);
 
-    if (camInfo.requestReset) {
+    if (settings.cameraMode != m_camera.GetMode()) {
+        m_camera.SetMode(settings.cameraMode);
+    }
+    m_camera.SetMoveSpeed(settings.cameraMoveSpeed);
+    m_camera.SetSensitivity(settings.cameraSensitivity);
+
+    if (settings.requestCameraReset) {
         m_camera.LookAt(glm::vec3(0.0f, 1.5f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f));
         // Site 4: Camera teleport/reset invalidates previous-frame Hi-Z reprojection.
         InvalidateHiZHistory();
@@ -943,7 +920,8 @@ void Renderer::RecordRenderPasses(
     uint32_t cullingFlags,
     bool runCulling,
     bool runTwoPhase,
-    bool buildEndOfFrameHiZ
+    bool buildEndOfFrameHiZ,
+    UiRecordCallback uiCallback
 ) noexcept {
 
     const auto& swapchainImages = m_swapchain->GetImages();
@@ -1061,7 +1039,8 @@ void Renderer::RecordRenderPasses(
         .dstSwapchainImage = colorImage,
         .dstSwapchainImageView = colorView,
         .screenExtent = extent,
-        .enabled = true,
+        .enabled = uiCallback.IsValid(),
+        .recordUi = uiCallback,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 

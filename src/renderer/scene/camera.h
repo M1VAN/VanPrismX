@@ -8,7 +8,7 @@
 #include <array>
 #include <cstdint>
 
-namespace vpx::core { class Window; }
+namespace vpx::core { struct InputState; }
 
 namespace vpx::renderer {
 
@@ -40,8 +40,8 @@ public:
     void SetMode(CameraMode mode) noexcept;
     [[nodiscard]] CameraMode GetMode() const noexcept { return m_mode; }
 
-    // Per-Frame Update (Handles Keyboard & Mouse Input with ImGui isolation)
-    void Update(const core::Window& window, float deltaTime) noexcept;
+    // Per-Frame Update (Platform-agnostic input snapshot with UI capture isolation)
+    void Update(const core::InputState& input, float deltaTime) noexcept;
 
     // Aspect Ratio & Viewport Resizing
     void SetAspect(float aspect) noexcept;
@@ -87,9 +87,10 @@ private:
     void UpdateMatrices() noexcept;
     void UpdateVectorsFromAngles() noexcept;
     void UpdateAnglesFromVectors() noexcept;
+    [[nodiscard]] bool ComputeMouseDelta(double cursorX, double cursorY, double& outDeltaX, double& outDeltaY) noexcept;
 
-    void ProcessOrbitInput(const core::Window& window, float deltaTime) noexcept;
-    void ProcessFlyInput(const core::Window& window, float deltaTime) noexcept;
+    void ProcessOrbitInput(const core::InputState& input, float deltaTime) noexcept;
+    void ProcessFlyInput(const core::InputState& input, float deltaTime) noexcept;
 
     CameraMode m_mode = CameraMode::Orbit;
 

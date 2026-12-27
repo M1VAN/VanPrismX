@@ -1,14 +1,20 @@
 #pragma once
 
-#include "rhi/vulkan/context.h"
-#include "core/platform/window.h"
-#include "rhi/vulkan/swapchain.h"
-
 #include <volk.h>
 
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <string_view>
+
+namespace vpx::core {
+class Window;
+} // namespace vpx::core
+
+namespace vpx::rhi {
+class Context;
+class Swapchain;
+} // namespace vpx::rhi
 
 namespace vpx::ui {
 
@@ -91,8 +97,13 @@ public:
     void EndFrame() noexcept;
     void Render(VkCommandBuffer cmd) noexcept;
 
-    // 2. Multi-Viewport OS Window Update (Called after swapchain presentation)
+    // Multi-Viewport OS Window Update (Called after swapchain presentation)
     void UpdatePlatformWindows() noexcept;
+
+    // Live UI input capture & scroll queries (populated after BeginFrame())
+    [[nodiscard]] bool WantCaptureMouse() const noexcept;
+    [[nodiscard]] bool WantCaptureKeyboard() const noexcept;
+    [[nodiscard]] float GetMouseWheelDelta() const noexcept;
 
     // Diagnostics / Metrics Overlay
     void DrawDiagnostics(
@@ -106,8 +117,8 @@ public:
     ) noexcept;
 
 private:
-    std::expected<void, UiError> InitInternal(const UiCreateInfo& info) noexcept;
-    bool CreateDescriptorPool() noexcept;
+    [[nodiscard]] std::expected<void, UiError> InitInternal(const UiCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, UiError> CreateDescriptorPool() noexcept;
     void ApplyModernDarkTheme() noexcept;
 
     const rhi::Context* m_context = nullptr;

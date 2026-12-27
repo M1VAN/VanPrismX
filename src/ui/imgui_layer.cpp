@@ -1,13 +1,13 @@
 #include "ui/imgui_layer.h"
 
 #include "core/logging.h"
+#include "core/platform/window.h"
+#include "rhi/vulkan/context.h"
 #include "rhi/vulkan/debug_utils.h"
+#include "rhi/vulkan/swapchain.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <volk.h>
-#include <GLFW/glfw3.h>
-
-
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -66,7 +66,7 @@ ImGuiLayer& ImGuiLayer::operator=(ImGuiLayer&& other) noexcept {
     return *this;
 }
 
-bool ImGuiLayer::CreateDescriptorPool() noexcept {
+std::expected<void, UiError> ImGuiLayer::CreateDescriptorPool() noexcept {
     VkDescriptorPoolSize poolSizes[] = {
         { VK_DESCRIPTOR_TYPE_SAMPLER, 100 },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 100 },
@@ -91,10 +91,11 @@ bool ImGuiLayer::CreateDescriptorPool() noexcept {
 
     VkResult res = vkCreateDescriptorPool(m_context->GetDevice(), &poolInfo, nullptr, &m_descriptorPool);
     VPX_VK_CHECK(res, "vkCreateDescriptorPool (ImGui)");
-    if (res == VK_SUCCESS) {
-        rhi::SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_DESCRIPTOR_POOL, m_descriptorPool, "ImGui_DescriptorPool");
+    if (res != VK_SUCCESS) {
+        return std::unexpected(UiError::DescriptorPoolCreationFailed);
     }
-    return res == VK_SUCCESS;
+    rhi::SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_DESCRIPTOR_POOL, m_descriptorPool, "ImGui_DescriptorPool");
+    return {};
 }
 
 void ImGuiLayer::ApplyModernDarkTheme() noexcept {
@@ -150,8 +151,8 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
     m_viewportsEnabled = info.enableViewports;
 
     // 1. Create Descriptor Pool
-    if (!CreateDescriptorPool()) {
-        return std::unexpected(UiError::DescriptorPoolCreationFailed);
+    if (auto poolRes = CreateDescriptorPool(); !poolRes.has_value()) {
+        return std::unexpected(poolRes.error());
     }
 
     // 2. Setup Dear ImGui Context
@@ -180,7 +181,7 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
     ImGui::StyleColorsDark(); // Use Classic one for now
 
     // 3. Initialize GLFW Backend
-    if (!ImGui_ImplGlfw_InitForVulkan(info.window->GetGlfwWindow(), true)) {
+    if (!ImGui_ImplGlfw_InitForVulkan(static_cast<GLFWwindow*>(info.window->GetNativeHandle()), true)) {
         VPX_LOG_ERROR(UI, "ImGui_ImplGlfw_InitForVulkan failed");
         return std::unexpected(UiError::BackendInitFailed);
     }
@@ -255,6 +256,18 @@ void ImGuiLayer::UpdatePlatformWindows() noexcept {
             ImGui::RenderPlatformWindowsDefault();
         }
     }
+}
+
+bool ImGuiLayer::WantCaptureMouse() const noexcept {
+    return m_contextCreated && ImGui::GetIO().WantCaptureMouse;
+}
+
+bool ImGuiLayer::WantCaptureKeyboard() const noexcept {
+    return m_contextCreated && ImGui::GetIO().WantCaptureKeyboard;
+}
+
+float ImGuiLayer::GetMouseWheelDelta() const noexcept {
+    return m_contextCreated ? ImGui::GetIO().MouseWheel : 0.0f;
 }
 
 void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo) noexcept {

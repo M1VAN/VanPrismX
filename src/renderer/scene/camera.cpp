@@ -1,8 +1,7 @@
 #include "renderer/scene/camera.h"
-#include "core/platform/window.h"
 
-#include <GLFW/glfw3.h>
-#include <imgui.h>
+#include "core/platform/input_state.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -41,17 +40,16 @@ void Camera::SetMode(CameraMode mode) noexcept {
     m_isFirstMouse = true;
 }
 
-void Camera::Update(const core::Window& window, float deltaTime) noexcept {
-    // Input Isolation: If Dear ImGui wants input, ignore camera controls
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.WantCaptureMouse || io.WantCaptureKeyboard) {
+void Camera::Update(const core::InputState& input, float deltaTime) noexcept {
+    // Input Isolation: If UI wants input, ignore camera controls
+    if (input.uiWantsMouse || input.uiWantsKeyboard) {
         m_isFirstMouse = true;
         return;
     }
 
-    // 2. Mouse Wheel Zoom in Orbit Mode
-    if (m_mode == CameraMode::Orbit && std::abs(io.MouseWheel) > 0.01f) {
-        m_orbitDistance -= io.MouseWheel * m_zoomSpeed;
+    // Mouse Wheel Zoom in Orbit Mode
+    if (m_mode == CameraMode::Orbit && std::abs(input.scrollDeltaY) > 0.01f) {
+        m_orbitDistance -= input.scrollDeltaY * m_zoomSpeed;
         m_orbitDistance = std::max(0.1f, m_orbitDistance);
 
         // (m_yaw, m_pitch) always represent m_forward (target - position), never target -> position
@@ -59,43 +57,43 @@ void Camera::Update(const core::Window& window, float deltaTime) noexcept {
         m_position = m_target - m_forward * m_orbitDistance;
     }
 
-
     if (m_mode == CameraMode::Orbit) {
-        ProcessOrbitInput(window, deltaTime);
+        ProcessOrbitInput(input, deltaTime);
     } else {
-        ProcessFlyInput(window, deltaTime);
+        ProcessFlyInput(input, deltaTime);
     }
 
     UpdateMatrices();
 }
 
-void Camera::ProcessOrbitInput(const core::Window& window, float deltaTime) noexcept {
-    (void)deltaTime;
-    GLFWwindow* handle = window.GetGlfwWindow();
-    if (!handle) return;
-
-
-    double mouseX = 0.0, mouseY = 0.0;
-    glfwGetCursorPos(handle, &mouseX, &mouseY);
-
+bool Camera::ComputeMouseDelta(double cursorX, double cursorY, double& outDeltaX, double& outDeltaY) noexcept {
     if (m_isFirstMouse) {
-        m_lastMouseX = mouseX;
-        m_lastMouseY = mouseY;
+        m_lastMouseX = cursorX;
+        m_lastMouseY = cursorY;
         m_isFirstMouse = false;
+        outDeltaX = 0.0;
+        outDeltaY = 0.0;
+        return false;
+    }
+
+    outDeltaX = cursorX - m_lastMouseX;
+    outDeltaY = m_lastMouseY - cursorY; // Inverted Y for natural pitch
+    m_lastMouseX = cursorX;
+    m_lastMouseY = cursorY;
+    return true;
+}
+
+void Camera::ProcessOrbitInput(const core::InputState& input, float deltaTime) noexcept {
+    (void)deltaTime;
+
+    double deltaX = 0.0;
+    double deltaY = 0.0;
+    if (!ComputeMouseDelta(input.cursorX, input.cursorY, deltaX, deltaY)) {
         return;
     }
 
-    double deltaX = mouseX - m_lastMouseX;
-    double deltaY = m_lastMouseY - mouseY; // Inverted Y for natural pitch
-    m_lastMouseX = mouseX;
-    m_lastMouseY = mouseY;
-
-    bool leftDown   = (glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
-    bool rightDown  = (glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
-    bool middleDown = (glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS);
-
     // Orbit Rotation (Left or Right Click Drag)
-    if (leftDown || rightDown) {
+    if (input.mouseLeft || input.mouseRight) {
         m_yaw += static_cast<float>(deltaX) * m_mouseSensitivity;
         m_pitch += static_cast<float>(deltaY) * m_mouseSensitivity;
         m_pitch = std::clamp(m_pitch, -89.0f, 89.0f); // Prevent gimbal lock
@@ -105,7 +103,7 @@ void Camera::ProcessOrbitInput(const core::Window& window, float deltaTime) noex
         m_position = m_target - m_forward * m_orbitDistance;
     }
     // Pan Translation (Middle Click Drag)
-    else if (middleDown) {
+    else if (input.mouseMiddle) {
         float panSpeed = 0.002f * m_orbitDistance;
         glm::vec3 panOffset = (-m_right * static_cast<float>(deltaX) - m_up * static_cast<float>(deltaY)) * panSpeed;
         m_position += panOffset;
@@ -113,27 +111,13 @@ void Camera::ProcessOrbitInput(const core::Window& window, float deltaTime) noex
     }
 }
 
-void Camera::ProcessFlyInput(const core::Window& window, float deltaTime) noexcept {
-    GLFWwindow* handle = window.GetGlfwWindow();
-    if (!handle) return;
-
-    double mouseX = 0.0, mouseY = 0.0;
-    glfwGetCursorPos(handle, &mouseX, &mouseY);
-
-    if (m_isFirstMouse) {
-        m_lastMouseX = mouseX;
-        m_lastMouseY = mouseY;
-        m_isFirstMouse = false;
-        return;
-    }
-
-    double deltaX = mouseX - m_lastMouseX;
-    double deltaY = m_lastMouseY - mouseY;
-    m_lastMouseX = mouseX;
-    m_lastMouseY = mouseY;
+void Camera::ProcessFlyInput(const core::InputState& input, float deltaTime) noexcept {
+    double deltaX = 0.0;
+    double deltaY = 0.0;
+    const bool hasMouseDelta = ComputeMouseDelta(input.cursorX, input.cursorY, deltaX, deltaY);
 
     // Mouse Look (Right Click Drag)
-    if (glfwGetMouseButton(handle, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+    if (hasMouseDelta && input.mouseRight) {
         m_yaw += static_cast<float>(deltaX) * m_mouseSensitivity;
         m_pitch += static_cast<float>(deltaY) * m_mouseSensitivity;
         m_pitch = std::clamp(m_pitch, -89.0f, 89.0f);
@@ -142,23 +126,22 @@ void Camera::ProcessFlyInput(const core::Window& window, float deltaTime) noexce
 
     // Keyboard WASD Flight
     float speed = m_moveSpeed;
-    if (glfwGetKey(handle, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) {
+    if (input.keyShift) {
         speed *= 2.5f; // Sprint boost
     }
 
-    float velocity = speed * deltaTime;
+    const float velocity = speed * deltaTime;
 
-    if (glfwGetKey(handle, GLFW_KEY_W) == GLFW_PRESS) m_position += m_forward * velocity;
-    if (glfwGetKey(handle, GLFW_KEY_S) == GLFW_PRESS) m_position -= m_forward * velocity;
-    if (glfwGetKey(handle, GLFW_KEY_D) == GLFW_PRESS) m_position += m_right * velocity;
-    if (glfwGetKey(handle, GLFW_KEY_A) == GLFW_PRESS) m_position -= m_right * velocity;
-    if (glfwGetKey(handle, GLFW_KEY_SPACE) == GLFW_PRESS || glfwGetKey(handle, GLFW_KEY_E) == GLFW_PRESS) {
+    if (input.keyW) m_position += m_forward * velocity;
+    if (input.keyS) m_position -= m_forward * velocity;
+    if (input.keyD) m_position += m_right * velocity;
+    if (input.keyA) m_position -= m_right * velocity;
+    if (input.keySpace || input.keyE) {
         m_position += glm::vec3(0.0f, 1.0f, 0.0f) * velocity;
     }
-    if (glfwGetKey(handle, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(handle, GLFW_KEY_Q) == GLFW_PRESS) {
+    if (input.keyCtrl || input.keyQ) {
         m_position -= glm::vec3(0.0f, 1.0f, 0.0f) * velocity;
     }
-
 
     m_target = m_position + m_forward * m_orbitDistance;
 }

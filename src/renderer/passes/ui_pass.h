@@ -1,5 +1,6 @@
 #pragma once
 
+#include "renderer/renderer_diagnostics.h"
 #include "rhi/vulkan/context.h"
 #include "rhi/vulkan/tracy_gpu.h"
 
@@ -10,10 +11,6 @@
 #include <memory>
 #include <string>
 #include <string_view>
-
-namespace vpx::ui {
-class ImGuiLayer;
-}
 
 namespace vpx::renderer {
 
@@ -28,11 +25,11 @@ struct UiPassParams {
     VkImageView dstSwapchainImageView = VK_NULL_HANDLE;
     VkExtent2D screenExtent{ 0, 0 };
     bool enabled = true;
+    UiRecordCallback recordUi{};
     TracyVkCtx gpuProfileCtx = nullptr;
 };
 
 struct UiPassCreateInfo {
-    ui::ImGuiLayer* imguiLayer = nullptr;
     std::string_view debugName = "UiPass";
 };
 
@@ -51,21 +48,17 @@ public:
     UiPass(UiPass&& other) noexcept;
     UiPass& operator=(UiPass&& other) noexcept;
 
-    // Factory Method
     [[nodiscard]] static std::expected<std::unique_ptr<UiPass>, UiPassError>
-    Create(const rhi::Context& context, const UiPassCreateInfo& info) noexcept;
+    Create(const rhi::Context& context, const UiPassCreateInfo& info = {}) noexcept;
 
     void Destroy() noexcept;
 
-    // Non virtual execution
     void Execute(VkCommandBuffer cmd, const UiPassParams& params) noexcept;
 
     [[nodiscard]] std::string_view GetDebugName() const noexcept { return m_debugName; }
-    [[nodiscard]] ui::ImGuiLayer* GetImGuiLayer() const noexcept { return m_imguiLayer; }
 
 private:
     const rhi::Context* m_context = nullptr;
-    ui::ImGuiLayer* m_imguiLayer = nullptr;
     std::string m_debugName;
 };
 
