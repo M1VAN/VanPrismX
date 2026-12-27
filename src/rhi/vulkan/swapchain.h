@@ -1,13 +1,10 @@
 #pragma once
 
+#include "rhi/resources/image.h"
 #include "rhi/vulkan/context.h"
 #include "core/platform/window.h"
 
 #include <volk.h>
-
-#define VMA_STATIC_VULKAN_FUNCTIONS 0
-#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
-#include <vk_mem_alloc.h>
 
 #include <cstdint>
 #include <expected>
@@ -39,13 +36,6 @@ struct SwapchainImage { // Give each swapchain image its own dedicated renderFin
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkSemaphore renderFinishedSemaphore = VK_NULL_HANDLE; // Per-swapchain image presentation semaphore
-};
-
-struct DepthBuffer {
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkFormat format = VK_FORMAT_D32_SFLOAT;
 };
 
 class Swapchain final {
@@ -86,9 +76,9 @@ public:
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] std::span<const SwapchainImage> GetImages() const noexcept { return m_images; }
     [[nodiscard]] uint32_t GetImageCount() const noexcept { return static_cast<uint32_t>(m_images.size()); }
-    [[nodiscard]] VkImage GetDepthImage() const noexcept { return m_depthBuffer.image; }
-    [[nodiscard]] VkImageView GetDepthImageView() const noexcept { return m_depthBuffer.view; }
-    [[nodiscard]] VkFormat GetDepthFormat() const noexcept { return m_depthBuffer.format; }
+    [[nodiscard]] VkImage GetDepthImage() const noexcept { return m_depthImage ? m_depthImage->GetHandle() : VK_NULL_HANDLE; }
+    [[nodiscard]] VkImageView GetDepthImageView() const noexcept { return m_depthImage ? m_depthImage->GetView() : VK_NULL_HANDLE; }
+    [[nodiscard]] VkFormat GetDepthFormat() const noexcept { return m_depthImage ? m_depthImage->GetFormat() : VK_FORMAT_D32_SFLOAT; }
 
 private:
     std::expected<void, SwapchainError> InitInternal(const SwapchainCreateInfo& info) noexcept;
@@ -108,7 +98,7 @@ private:
     VkExtent2D m_extent{0, 0};
 
     std::vector<SwapchainImage> m_images;
-    DepthBuffer m_depthBuffer;
+    std::unique_ptr<Image> m_depthImage;
 
     bool m_vsync = true;
 };

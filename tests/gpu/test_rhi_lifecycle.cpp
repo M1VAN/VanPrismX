@@ -217,8 +217,7 @@ TEST_F(GpuTest, HiZPyramidCreatesFloorPotMipChainAndResizes) {
 
 TEST_F(GpuTest, PipelineCreateFailsOnMissingTaskShader) {
     const std::filesystem::path shaderDir(VPX_SHADER_DIR);
-    auto pipeRes = vpx::rhi::Pipeline::Create(vpx::rhi::PipelineCreateInfo{
-        .context = m_ctx,
+    auto pipeRes = vpx::rhi::Pipeline::Create(*m_ctx, vpx::rhi::PipelineCreateInfo{
         .meshShaderPath = shaderDir / "meshlet.mesh.spv",
         .fragmentShaderPath = shaderDir / "meshlet.frag.spv",
         .taskShaderPath = shaderDir / "nonexistent_task_shader.spv",

@@ -134,6 +134,12 @@ private:
 
     [[nodiscard]] std::expected<void, TransferError> InitInternal(const TransferManagerCreateInfo& info) noexcept;
     [[nodiscard]] std::expected<CommandBatch*, TransferError> BeginBatch() noexcept;
+    [[nodiscard]] std::expected<uint64_t, TransferError> SubmitAndRetireBatch(CommandBatch& batch) noexcept;
+    [[nodiscard]] std::expected<core::RingAllocation, TransferError> AllocateStagingOrFlush(
+        size_t bytes,
+        size_t alignment,
+        CommandBatch*& activeBatch
+    ) noexcept;
     [[nodiscard]] std::expected<uint64_t, TransferError> SubmitBatch(
         CommandBatch& batch,
         std::span<const VkBuffer> releaseBuffers

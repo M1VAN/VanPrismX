@@ -136,8 +136,7 @@ std::expected<void, ToneMapPassError> ToneMapPass::InitInternal(
     }
     m_linearClampSampler = std::move(sampRes.value());
 
-    auto pipeRes = rhi::Pipeline::Create({
-        .context = &context,
+    auto pipeRes = rhi::Pipeline::Create(context, rhi::PipelineCreateInfo{
         .meshShaderPath = info.meshShaderPath,
         .fragmentShaderPath = info.fragmentShaderPath,
         .descriptorSetLayout = m_pushDescLayout,

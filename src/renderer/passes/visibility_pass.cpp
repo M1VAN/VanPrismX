@@ -134,7 +134,6 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
 
     // 1. Opaque Direct Mesh Pipeline (no Task Shader stage, back-face culling ON, [earlydepthstencil])
     rhi::PipelineCreateInfo opaqueInfo{
-        .context = &context,
         .meshShaderPath = info.meshShaderPath,
         .fragmentShaderPath = info.fragmentShaderPath,
         .taskShaderPath = {},
@@ -150,7 +149,7 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
         .pushConstantSize = sizeof(MeshletPushConstants),
         .pushConstantStages = k_PushStages
     };
-    auto opaqueRes = rhi::Pipeline::Create(opaqueInfo);
+    auto opaqueRes = rhi::Pipeline::Create(context, opaqueInfo);
     if (!opaqueRes.has_value()) {
         VPX_LOG_ERROR(Render, "VisibilityPass: failed to create opaque pipeline '{}': {}",
                       info.debugName, rhi::PipelineErrorToString(opaqueRes.error()));
@@ -166,7 +165,7 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
         maskInfo.descriptorSetLayout = info.bindlessSetLayout;
         maskInfo.cullMode = VK_CULL_MODE_NONE;
 
-        auto maskRes = rhi::Pipeline::Create(maskInfo);
+        auto maskRes = rhi::Pipeline::Create(context, maskInfo);
         if (!maskRes.has_value()) {
             VPX_LOG_ERROR(Render, "VisibilityPass: failed to create alpha-mask pipeline '{}': {}",
                           info.debugName, rhi::PipelineErrorToString(maskRes.error()));

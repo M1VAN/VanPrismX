@@ -153,10 +153,12 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
             return std::unexpected(TransferError::CommandPoolCreationFailed);
         }
 
+#ifndef NDEBUG
         char poolName[48];
         auto poolNameRes = std::format_to_n(poolName, sizeof(poolName) - 1, "TransferManager_Pool_{}", i);
         *poolNameRes.out = '\0';
         SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_POOL, m_batches[i].pool, poolName);
+#endif
 
         VkCommandBufferAllocateInfo allocInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -170,10 +172,12 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
             return std::unexpected(TransferError::CommandBufferAllocationFailed);
         }
 
+#ifndef NDEBUG
         char cmdName[48];
         auto cmdNameRes = std::format_to_n(cmdName, sizeof(cmdName) - 1, "TransferManager_Cmd_{}", i);
         *cmdNameRes.out = '\0';
         SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_BUFFER, m_batches[i].cmd, cmdName);
+#endif
     }
 
     VPX_LOG_INFO(RHI, "TransferManager initialized: {} MiB staging ring, transferFamily={}, graphicsFamily={}, QFOT={}",
@@ -341,6 +345,10 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitBatch(
         vkCmdPipelineBarrier2(batch.cmd, &depInfo);
     }
 
+    return SubmitAndRetireBatch(batch);
+}
+
+std::expected<uint64_t, TransferError> TransferManager::SubmitAndRetireBatch(CommandBatch& batch) noexcept {
     VkResult endRes = vkEndCommandBuffer(batch.cmd);
     VPX_VK_CHECK(endRes, "vkEndCommandBuffer (Transfer)");
     if (endRes != VK_SUCCESS) {
@@ -385,6 +393,36 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitBatch(
     return signalValue;
 }
 
+std::expected<core::RingAllocation, TransferError> TransferManager::AllocateStagingOrFlush(
+    size_t bytes,
+    size_t alignment,
+    CommandBatch*& activeBatch
+) noexcept {
+    m_ring.Reclaim(QueryCompletedTimeline());
+    for (;;) {
+        auto allocRes = m_ring.Allocate(bytes, alignment);
+        if (allocRes.has_value()) {
+            return allocRes.value();
+        }
+        if (allocRes.error() != core::RingAllocatorError::RingFull) {
+            return std::unexpected(TransferError::SubmitFailed);
+        }
+        if (activeBatch != nullptr) {
+            auto midSubmitRes = SubmitAndRetireBatch(*activeBatch);
+            if (!midSubmitRes.has_value()) {
+                return std::unexpected(midSubmitRes.error());
+            }
+            activeBatch = nullptr;
+        }
+        const uint64_t waitVal = m_ring.GetOldestPendingTimelineValue();
+        if (waitVal == 0) {
+            return std::unexpected(TransferError::SubmitFailed);
+        }
+        WaitUntilComplete(waitVal);
+        m_ring.Reclaim(QueryCompletedTimeline());
+    }
+}
+
 std::expected<TransferReceipt, TransferError>
 TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexcept {
     VPX_PROFILE_ZONE_COLOR("TransferManager::UploadBuffers", ::vpx::profile_color::Compute);
@@ -415,31 +453,11 @@ TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexce
         while (uploaded < upload.size) {
             const size_t chunkBytes = std::min(maxChunk, upload.size - uploaded);
 
-            m_ring.Reclaim(QueryCompletedTimeline());
-            core::RingAllocation alloc{};
-            for (;;) {
-                auto allocRes = m_ring.Allocate(chunkBytes, 16);
-                if (allocRes.has_value()) {
-                    alloc = allocRes.value();
-                    break;
-                }
-                if (allocRes.error() != core::RingAllocatorError::RingFull) {
-                    return std::unexpected(TransferError::SubmitFailed);
-                }
-                if (activeBatch != nullptr) {
-                    auto midSubmitRes = SubmitBatch(*activeBatch, {});
-                    if (!midSubmitRes.has_value()) {
-                        return std::unexpected(midSubmitRes.error());
-                    }
-                    activeBatch = nullptr;
-                }
-                const uint64_t waitVal = m_ring.GetOldestPendingTimelineValue();
-                if (waitVal == 0) {
-                    return std::unexpected(TransferError::SubmitFailed);
-                }
-                WaitUntilComplete(waitVal);
-                m_ring.Reclaim(QueryCompletedTimeline());
+            auto allocRes = AllocateStagingOrFlush(chunkBytes, 16u, activeBatch);
+            if (!allocRes.has_value()) {
+                return std::unexpected(allocRes.error());
             }
+            const core::RingAllocation alloc = allocRes.value();
 
             if (activeBatch == nullptr) {
                 auto batchRes = BeginBatch();

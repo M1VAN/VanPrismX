@@ -33,13 +33,12 @@ Swapchain::Swapchain(Swapchain&& other) noexcept
     , m_presentMode(other.m_presentMode)
     , m_extent(other.m_extent)
     , m_images(std::move(other.m_images))
-    , m_depthBuffer(other.m_depthBuffer)
+    , m_depthImage(std::move(other.m_depthImage))
     , m_vsync(other.m_vsync) {
 
     other.m_context = nullptr;
     other.m_swapchain = VK_NULL_HANDLE;
     other.m_images.clear();
-    other.m_depthBuffer = {};
 }
 
 Swapchain& Swapchain::operator=(Swapchain&& other) noexcept {
@@ -52,13 +51,12 @@ Swapchain& Swapchain::operator=(Swapchain&& other) noexcept {
         m_presentMode = other.m_presentMode;
         m_extent = other.m_extent;
         m_images = std::move(other.m_images);
-        m_depthBuffer = other.m_depthBuffer;
+        m_depthImage = std::move(other.m_depthImage);
         m_vsync = other.m_vsync;
 
         other.m_context = nullptr;
         other.m_swapchain = VK_NULL_HANDLE;
         other.m_images.clear();
-        other.m_depthBuffer = {};
     }
     return *this;
 }
@@ -313,63 +311,24 @@ bool Swapchain::CreateImageViews() noexcept {
 }
 
 bool Swapchain::CreateDepthBuffer() noexcept {
-    VkDevice device = m_context->GetDevice();
-
-    m_depthBuffer.format = VK_FORMAT_D32_SFLOAT;
-
-    VkImageCreateInfo imageInfo{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = m_depthBuffer.format,
-        .extent = { .width = m_extent.width, .height = m_extent.height, .depth = 1 },
+    auto depthRes = Image::Create(ImageCreateInfo{
+        .context = m_context,
+        .width = m_extent.width,
+        .height = m_extent.height,
         .mipLevels = 1,
         .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .format = VK_FORMAT_D32_SFLOAT,
         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
-    };
-
-    VmaAllocationCreateInfo allocInfo{
-        .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
-    };
-
-    VkResult res = vmaCreateImage(
-        m_context->GetAllocator(),
-        &imageInfo,
-        &allocInfo,
-        &m_depthBuffer.image,
-        &m_depthBuffer.allocation,
-        nullptr
-    );
-
-    VPX_VK_CHECK(res, "vmaCreateImage");
-    if (res != VK_SUCCESS) {
-        return false;
-    }
-
-    VkImageViewCreateInfo viewInfo{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = m_depthBuffer.image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = m_depthBuffer.format,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        }
-    };
-
-    res = vkCreateImageView(device, &viewInfo, nullptr, &m_depthBuffer.view);
-    VPX_VK_CHECK(res, "vkCreateImageView (Swapchain Depth)");
-    if (res != VK_SUCCESS) {
+        .aspectFlags = VK_IMAGE_ASPECT_DEPTH_BIT,
+        .dedicatedAllocation = true,
+        .debugName = "Swapchain_DepthImage"
+    });
+    if (!depthRes.has_value()) {
+        VPX_LOG_ERROR(RHI, "Failed to create Swapchain depth image: {}", ImageErrorToString(depthRes.error()));
         return false;
     }
-    SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_depthBuffer.image, "Swapchain_DepthImage");
-    SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_depthBuffer.view, "Swapchain_DepthImageView");
+    m_depthImage = std::move(depthRes.value());
     return true;
 }
 
@@ -388,17 +347,7 @@ void Swapchain::CleanupViewsAndDepth() noexcept {
         }
     }
     m_images.clear();
-
-    if (m_depthBuffer.view != VK_NULL_HANDLE) {
-        vkDestroyImageView(device, m_depthBuffer.view, nullptr);
-        m_depthBuffer.view = VK_NULL_HANDLE;
-    }
-
-    if (m_depthBuffer.image != VK_NULL_HANDLE) {
-        vmaDestroyImage(m_context->GetAllocator(), m_depthBuffer.image, m_depthBuffer.allocation);
-        m_depthBuffer.image = VK_NULL_HANDLE;
-        m_depthBuffer.allocation = VK_NULL_HANDLE;
-    }
+    m_depthImage.reset();
 }
 
 VkResult Swapchain::AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* outImageIndex) noexcept {

@@ -3,35 +3,17 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/resources/buffer.h"
+#include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/debug_utils.h"
+#include "rhi/vulkan/immediate_submit.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
 #include <cstring>
-#include <deque>
-#include <mutex>
 #include <utility>
 #include <vector>
 
 namespace vpx::rhi {
-
-struct BindlessHeap::AllocatorState {
-    struct PendingDelete {
-        uint32_t index = 0;
-        bool isCubemap = false;
-        std::unique_ptr<Image> image;
-        uint64_t retirementTimeline = 0;
-    };
-
-    std::mutex mutex;
-    uint32_t nextTextureIndex = static_cast<uint32_t>(FallbackTextureSlot::Count);
-    uint32_t nextCubemapIndex = 0;
-    std::vector<uint32_t> freeTextureIndices;
-    std::vector<uint32_t> freeCubemapIndices;
-    std::vector<uint16_t> textureGenerations;
-    std::vector<uint16_t> cubemapGenerations;
-    std::deque<PendingDelete> pendingDeletes;
-};
 
 std::string_view BindlessErrorToString(BindlessError error) noexcept {
     switch (error) {
@@ -58,7 +40,8 @@ BindlessHeap::BindlessHeap(BindlessHeap&& other) noexcept
     , m_maxCubemaps(other.m_maxCubemaps)
     , m_samplers(std::move(other.m_samplers))
     , m_fallbackImages(std::move(other.m_fallbackImages))
-    , m_alloc(std::move(other.m_alloc)) {
+    , m_alloc(std::move(other.m_alloc))
+    , m_descriptorUpdateMutex(std::move(other.m_descriptorUpdateMutex)) {
     other.m_context = nullptr;
     other.m_pool = VK_NULL_HANDLE;
     other.m_layout = VK_NULL_HANDLE;
@@ -81,6 +64,7 @@ BindlessHeap& BindlessHeap::operator=(BindlessHeap&& other) noexcept {
         m_samplers = std::move(other.m_samplers);
         m_fallbackImages = std::move(other.m_fallbackImages);
         m_alloc = std::move(other.m_alloc);
+        m_descriptorUpdateMutex = std::move(other.m_descriptorUpdateMutex);
 
         other.m_context = nullptr;
         other.m_pool = VK_NULL_HANDLE;
@@ -125,9 +109,9 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
     m_maxTextures = gpuInfo.maxBindlessTextures - m_maxCubemaps;
     m_maxSamplers = gpuInfo.maxBindlessSamplers;
 
-    m_alloc = std::make_unique<AllocatorState>();
-    m_alloc->textureGenerations.assign(m_maxTextures, 1u);
-    m_alloc->cubemapGenerations.assign(m_maxCubemaps, 1u);
+    m_alloc = std::make_unique<BindlessSlotAllocator>();
+    m_alloc->Reset(m_maxTextures, k_FallbackCount, m_maxCubemaps);
+    m_descriptorUpdateMutex = std::make_unique<std::mutex>();
 
     VkDevice device = m_context->GetDevice();
 
@@ -365,146 +349,62 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
     VkDevice device = m_context->GetDevice();
     const uint32_t graphicsFamily = m_context->GetQueueFamilies().graphics.value();
 
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandPoolCreateInfo poolInfo{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-        .queueFamilyIndex = graphicsFamily
-    };
-    VkResult cmdPoolRes = vkCreateCommandPool(device, &poolInfo, nullptr, &pool);
-    VPX_VK_CHECK(cmdPoolRes, "vkCreateCommandPool (BindlessHeap fallbacks)");
-    if (cmdPoolRes != VK_SUCCESS) {
-        return std::unexpected(BindlessError::FallbackUploadFailed);
-    }
+    auto submitRes = ImmediateSubmit(
+        *m_context,
+        m_context->GetGraphicsQueue(),
+        graphicsFamily,
+        "BindlessHeap_FallbackUpload",
+        [&](VkCommandBuffer cmd) noexcept {
+            // Barrier: fallback images, UNDEFINED -> TRANSFER_DST_OPTIMAL, prepare for staging buffer copy
+            std::array<VkImageMemoryBarrier2, k_FallbackCount> toDst{};
+            for (size_t i = 0; i < k_FallbackCount; ++i) {
+                toDst[i] = MakeImageBarrier(
+                    m_fallbackImages[i]->GetHandle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE,
+                    VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT
+                );
+            }
+            CmdImageBarriers(cmd, toDst);
 
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkCommandBufferAllocateInfo cmdAlloc{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1
-    };
-    VkResult cmdAllocRes = vkAllocateCommandBuffers(device, &cmdAlloc, &cmd);
-    VPX_VK_CHECK(cmdAllocRes, "vkAllocateCommandBuffers (BindlessHeap fallbacks)");
-    if (cmdAllocRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
-        return std::unexpected(BindlessError::FallbackUploadFailed);
-    }
+            for (size_t i = 0; i < k_FallbackCount; ++i) {
+                VkBufferImageCopy2 region{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
+                    .bufferOffset = offsets[i],
+                    .imageSubresource = VkImageSubresourceLayers{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                    .imageExtent = VkExtent3D{ defs[i].width, defs[i].height, 1u }
+                };
+                VkCopyBufferToImageInfo2 copyInfo{
+                    .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
+                    .srcBuffer = stagingRes.value()->GetHandle(),
+                    .dstImage = m_fallbackImages[i]->GetHandle(),
+                    .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    .regionCount = 1,
+                    .pRegions = &region
+                };
+                vkCmdCopyBufferToImage2(cmd, &copyInfo);
+            }
 
-    VkCommandBufferBeginInfo beginInfo{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    };
-    VkResult beginRes = vkBeginCommandBuffer(cmd, &beginInfo);
-    VPX_VK_CHECK(beginRes, "vkBeginCommandBuffer (BindlessHeap fallbacks)");
-    if (beginRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
-        return std::unexpected(BindlessError::FallbackUploadFailed);
-    }
-
-    // Barrier: fallback images, UNDEFINED -> TRANSFER_DST_OPTIMAL, prepare for staging buffer copy
-    std::array<VkImageMemoryBarrier2, k_FallbackCount> toDst{};
-    for (size_t i = 0; i < k_FallbackCount; ++i) {
-        toDst[i] = VkImageMemoryBarrier2{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
-            .srcAccessMask = VK_ACCESS_2_NONE,
-            .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-            .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = m_fallbackImages[i]->GetHandle(),
-            .subresourceRange = VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-        };
-    }
-    VkDependencyInfo preCopyDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = static_cast<uint32_t>(toDst.size()),
-        .pImageMemoryBarriers = toDst.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &preCopyDep);
-
-    for (size_t i = 0; i < k_FallbackCount; ++i) {
-        VkBufferImageCopy2 region{
-            .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
-            .bufferOffset = offsets[i],
-            .imageSubresource = VkImageSubresourceLayers{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-            .imageExtent = VkExtent3D{ defs[i].width, defs[i].height, 1u }
-        };
-        VkCopyBufferToImageInfo2 copyInfo{
-            .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
-            .srcBuffer = stagingRes.value()->GetHandle(),
-            .dstImage = m_fallbackImages[i]->GetHandle(),
-            .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .regionCount = 1,
-            .pRegions = &region
-        };
-        vkCmdCopyBufferToImage2(cmd, &copyInfo);
-    }
-
-    // Barrier: fallback images, TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, expose uploaded texels to fragment/compute shaders
-    std::array<VkImageMemoryBarrier2, k_FallbackCount> toRead{};
-    for (size_t i = 0; i < k_FallbackCount; ++i) {
-        toRead[i] = VkImageMemoryBarrier2{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = m_fallbackImages[i]->GetHandle(),
-            .subresourceRange = VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-        };
-    }
-    VkDependencyInfo postCopyDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = static_cast<uint32_t>(toRead.size()),
-        .pImageMemoryBarriers = toRead.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &postCopyDep);
-
-    VkResult endRes = vkEndCommandBuffer(cmd);
-    VPX_VK_CHECK(endRes, "vkEndCommandBuffer (BindlessHeap fallbacks)");
-    if (endRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
-        return std::unexpected(BindlessError::FallbackUploadFailed);
-    }
-
-    VkCommandBufferSubmitInfo cmdInfo{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-        .commandBuffer = cmd
-    };
-    VkSubmitInfo2 submitInfo{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-        .commandBufferInfoCount = 1,
-        .pCommandBufferInfos = &cmdInfo
-    };
-    VkResult submitRes = VK_SUCCESS;
-    VkResult waitRes = VK_SUCCESS;
-    if (std::mutex* sharedMutex = m_context->GetSharedQueueSubmitMutex()) {
-        std::lock_guard<std::mutex> lock(*sharedMutex);
-        submitRes = vkQueueSubmit2(m_context->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
-        if (submitRes == VK_SUCCESS) {
-            waitRes = vkQueueWaitIdle(m_context->GetGraphicsQueue());
+            // Barrier: fallback images, TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL, expose uploaded texels to shaders
+            std::array<VkImageMemoryBarrier2, k_FallbackCount> toRead{};
+            for (size_t i = 0; i < k_FallbackCount; ++i) {
+                toRead[i] = MakeImageBarrier(
+                    m_fallbackImages[i]->GetHandle(),
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                );
+            }
+            CmdImageBarriers(cmd, toRead);
         }
-    } else {
-        submitRes = vkQueueSubmit2(m_context->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
-        if (submitRes == VK_SUCCESS) {
-            waitRes = vkQueueWaitIdle(m_context->GetGraphicsQueue());
-        }
-    }
-    VPX_VK_CHECK(submitRes, "vkQueueSubmit2 (BindlessHeap fallbacks)");
-    if (submitRes == VK_SUCCESS) {
-        VPX_VK_CHECK(waitRes, "vkQueueWaitIdle (BindlessHeap fallbacks)");
-    }
-    vkDestroyCommandPool(device, pool, nullptr);
-
-    if (submitRes != VK_SUCCESS || waitRes != VK_SUCCESS) {
+    );
+    if (!submitRes.has_value()) {
         return std::unexpected(BindlessError::FallbackUploadFailed);
     }
 
@@ -529,79 +429,46 @@ std::expected<void, BindlessError> BindlessHeap::CreateAndUploadFallbacks() noex
 }
 
 std::expected<TextureHandle, BindlessError>
-BindlessHeap::RegisterTexture(VkImageView imageView) noexcept {
-    if (!m_context || !m_alloc || imageView == VK_NULL_HANDLE) {
+BindlessHeap::RegisterView(VkImageView view, bool isCubemap) noexcept {
+    if (!m_context || !m_alloc || !m_descriptorUpdateMutex || view == VK_NULL_HANDLE) {
         return std::unexpected(BindlessError::InvalidContext);
     }
 
-    uint32_t slotIndex = 0;
-    uint16_t generation = 0;
-    std::lock_guard<std::mutex> lock(m_alloc->mutex);
-    if (!m_alloc->freeTextureIndices.empty()) {
-        slotIndex = m_alloc->freeTextureIndices.back();
-        m_alloc->freeTextureIndices.pop_back();
-    } else {
-        if (m_alloc->nextTextureIndex >= m_maxTextures) {
-            return std::unexpected(BindlessError::CapacityExceeded);
-        }
-        slotIndex = m_alloc->nextTextureIndex++;
+    auto slotRes = m_alloc->Allocate(isCubemap);
+    if (!slotRes.has_value()) {
+        return std::unexpected(BindlessError::CapacityExceeded);
     }
-    generation = m_alloc->textureGenerations[slotIndex];
+    const TextureHandle handle = slotRes.value();
 
-    VkDescriptorImageInfo imgInfo{
-        .imageView = imageView,
+    const VkDescriptorImageInfo imgInfo{
+        .imageView = view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
     };
-    VkWriteDescriptorSet write{
+    const VkWriteDescriptorSet write{
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = m_set,
-        .dstBinding = 0,
-        .dstArrayElement = slotIndex,
-        .descriptorCount = 1,
+        .dstBinding = isCubemap ? 2u : 0u,
+        .dstArrayElement = handle.GetIndex(),
+        .descriptorCount = 1u,
         .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
         .pImageInfo = &imgInfo
     };
-    vkUpdateDescriptorSets(m_context->GetDevice(), 1, &write, 0, nullptr);
+    {
+        std::lock_guard<std::mutex> lock(*m_descriptorUpdateMutex);
+        vkUpdateDescriptorSets(m_context->GetDevice(), 1u, &write, 0u, nullptr);
+    }
 
-    return TextureHandle::Pack(slotIndex, generation, false);
+    return handle;
+}
+
+std::expected<TextureHandle, BindlessError>
+BindlessHeap::RegisterTexture(VkImageView imageView) noexcept {
+    return RegisterView(imageView, false);
 }
 
 std::expected<TextureHandle, BindlessError>
 BindlessHeap::RegisterCubemap(VkImageView cubemapView) noexcept {
-    if (!m_context || !m_alloc || cubemapView == VK_NULL_HANDLE) {
-        return std::unexpected(BindlessError::InvalidContext);
-    }
-
-    uint32_t slotIndex = 0;
-    uint16_t generation = 0;
-    std::lock_guard<std::mutex> lock(m_alloc->mutex);
-    if (!m_alloc->freeCubemapIndices.empty()) {
-        slotIndex = m_alloc->freeCubemapIndices.back();
-        m_alloc->freeCubemapIndices.pop_back();
-    } else {
-        if (m_alloc->nextCubemapIndex >= m_maxCubemaps) {
-            return std::unexpected(BindlessError::CapacityExceeded);
-        }
-        slotIndex = m_alloc->nextCubemapIndex++;
-    }
-    generation = m_alloc->cubemapGenerations[slotIndex];
-
-    VkDescriptorImageInfo imgInfo{
-        .imageView = cubemapView,
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
-    VkWriteDescriptorSet write{
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = m_set,
-        .dstBinding = 2,
-        .dstArrayElement = slotIndex,
-        .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .pImageInfo = &imgInfo
-    };
-    vkUpdateDescriptorSets(m_context->GetDevice(), 1, &write, 0, nullptr);
-
-    return TextureHandle::Pack(slotIndex, generation, true);
+    return RegisterView(cubemapView, true);
 }
 
 void BindlessHeap::ScheduleDestroy(
@@ -609,79 +476,20 @@ void BindlessHeap::ScheduleDestroy(
     std::unique_ptr<Image> ownedImage,
     uint64_t retirementTimeline
 ) noexcept {
-    if (!m_alloc || !handle.IsValid()) {
-        return;
+    if (m_alloc) {
+        m_alloc->ScheduleDestroy(handle, std::move(ownedImage), retirementTimeline);
     }
-
-    const uint32_t idx = handle.GetIndex();
-    const uint32_t gen = handle.GetGeneration();
-    const bool isCubemap = handle.IsCubemap();
-
-    std::lock_guard<std::mutex> lock(m_alloc->mutex);
-    if (!isCubemap && idx < static_cast<uint32_t>(FallbackTextureSlot::Count)) {
-        return; // Permanent fallback slots are never freed
-    }
-    auto& generations = isCubemap ? m_alloc->cubemapGenerations : m_alloc->textureGenerations;
-    // Compare only the 11 generation bits stored in TextureHandle so slot wraparound stays consistent
-    if (idx >= generations.size() || (generations[idx] & TextureHandle::k_GenerationMask) != gen) {
-        return; // Stale or already-scheduled handle
-    }
-    ++generations[idx]; // Invalidate immediately to prevent double-scheduling
-
-    m_alloc->pendingDeletes.push_back(AllocatorState::PendingDelete{
-        .index = idx,
-        .isCubemap = isCubemap,
-        .image = std::move(ownedImage),
-        .retirementTimeline = retirementTimeline
-    });
 }
 
 void BindlessHeap::UnregisterImmediate(TextureHandle handle) noexcept {
-    if (!m_alloc || !handle.IsValid()) {
-        return;
-    }
-
-    const uint32_t idx = handle.GetIndex();
-    const uint32_t gen = handle.GetGeneration();
-    const bool isCubemap = handle.IsCubemap();
-
-    std::lock_guard<std::mutex> lock(m_alloc->mutex);
-    if (!isCubemap && idx < static_cast<uint32_t>(FallbackTextureSlot::Count)) {
-        return; // Permanent fallback slots are never freed
-    }
-    auto& generations = isCubemap ? m_alloc->cubemapGenerations : m_alloc->textureGenerations;
-    if (idx >= generations.size() || (generations[idx] & TextureHandle::k_GenerationMask) != gen) {
-        return; // Stale or already-freed handle
-    }
-    ++generations[idx];
-    if (isCubemap) {
-        m_alloc->freeCubemapIndices.push_back(idx);
-    } else {
-        m_alloc->freeTextureIndices.push_back(idx);
+    if (m_alloc) {
+        m_alloc->UnregisterImmediate(handle);
     }
 }
 
 void BindlessHeap::CollectGarbage(uint64_t completedTimeline) noexcept {
-    if (!m_alloc) {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(m_alloc->mutex);
-    while (!m_alloc->pendingDeletes.empty() &&
-           m_alloc->pendingDeletes.front().retirementTimeline <= completedTimeline) {
-        auto item = std::move(m_alloc->pendingDeletes.front());
-        m_alloc->pendingDeletes.pop_front();
-
-        // Generation was already incremented in ScheduleDestroy; return slot index for reuse
-        if (item.isCubemap) {
-            if (item.index < m_alloc->cubemapGenerations.size()) {
-                m_alloc->freeCubemapIndices.push_back(item.index);
-            }
-        } else {
-            if (item.index < m_alloc->textureGenerations.size()) {
-                m_alloc->freeTextureIndices.push_back(item.index);
-            }
-        }
+    if (m_alloc) {
+        m_alloc->CollectGarbage(completedTimeline);
     }
 }
 
@@ -692,9 +500,10 @@ void BindlessHeap::Destroy() noexcept {
 
     VkDevice device = m_context->GetDevice();
     if (m_alloc) {
-        m_alloc->pendingDeletes.clear();
+        m_alloc->Clear();
         m_alloc.reset();
     }
+    m_descriptorUpdateMutex.reset();
     for (auto& img : m_fallbackImages) {
         img.reset();
     }

@@ -32,6 +32,7 @@ struct ImageCreateInfo {
     VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;
     VkImageCreateFlags flags = 0;
     VkImageAspectFlags aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
+    bool dedicatedAllocation = false;
     std::string_view debugName = "VulkanImage";
 };
 

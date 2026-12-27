@@ -1,8 +1,9 @@
 #include "renderer/targets/visibility_buffer.h"
+
 #include "core/logging.h"
 #include "core/profiler.h"
-#include "rhi/vulkan/debug_utils.h"
-#include "rhi/vulkan/vk_check.h"
+
+#include <utility>
 
 namespace vpx::renderer {
 
@@ -18,36 +19,18 @@ std::string_view VisibilityBufferErrorToString(VisibilityBufferError error) noex
 VisibilityBuffer::VisibilityBuffer(PrivateToken) noexcept {}
 
 VisibilityBuffer::VisibilityBuffer(VisibilityBuffer&& other) noexcept
-    : m_context(other.m_context)
-    , m_image(other.m_image)
-    , m_allocation(other.m_allocation)
-    , m_imageView(other.m_imageView)
-    , m_extent(other.m_extent)
-    , m_debugName(std::move(other.m_debugName)) {
-
-    other.m_context = nullptr;
-    other.m_image = VK_NULL_HANDLE;
-    other.m_allocation = VK_NULL_HANDLE;
-    other.m_imageView = VK_NULL_HANDLE;
-    other.m_extent = { 0, 0 };
-}
+    : m_context(std::exchange(other.m_context, nullptr))
+    , m_image(std::move(other.m_image))
+    , m_extent(std::exchange(other.m_extent, VkExtent2D{ 0, 0 }))
+    , m_debugName(std::move(other.m_debugName)) {}
 
 VisibilityBuffer& VisibilityBuffer::operator=(VisibilityBuffer&& other) noexcept {
     if (this != &other) {
         Destroy();
-
-        m_context = other.m_context;
-        m_image = other.m_image;
-        m_allocation = other.m_allocation;
-        m_imageView = other.m_imageView;
-        m_extent = other.m_extent;
+        m_context = std::exchange(other.m_context, nullptr);
+        m_image = std::move(other.m_image);
+        m_extent = std::exchange(other.m_extent, VkExtent2D{ 0, 0 });
         m_debugName = std::move(other.m_debugName);
-
-        other.m_context = nullptr;
-        other.m_image = VK_NULL_HANDLE;
-        other.m_allocation = VK_NULL_HANDLE;
-        other.m_imageView = VK_NULL_HANDLE;
-        other.m_extent = { 0, 0 };
     }
     return *this;
 }
@@ -76,72 +59,25 @@ VisibilityBuffer::Create(const rhi::Context& context, const VisibilityBufferCrea
 }
 
 std::expected<void, VisibilityBufferError> VisibilityBuffer::CreateInternal() noexcept {
-    VkDevice device = m_context->GetDevice();
-
-    VkImageCreateInfo imageInfo {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
+    auto imgRes = rhi::Image::Create(rhi::ImageCreateInfo{
+        .context = m_context,
+        .width = m_extent.width,
+        .height = m_extent.height,
         .format = Format,
-        .extent = { .width = m_extent.width, .height = m_extent.height, .depth = 1 },
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                  VK_IMAGE_USAGE_SAMPLED_BIT |
-                  VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
-    };
-
-    VmaAllocationCreateInfo allocInfo{
-        .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
-    };
-
-    VkResult res = vmaCreateImage(
-        m_context->GetAllocator(),
-        &imageInfo,
-        &allocInfo,
-        &m_image,
-        &m_allocation,
-        nullptr
-    );
-
-    VPX_VK_CHECK(res, "vmaCreateImage (VisibilityBuffer)");
-    if (res != VK_SUCCESS) {
-        return std::unexpected(VisibilityBufferError::ImageCreationFailed);
+                 VK_IMAGE_USAGE_SAMPLED_BIT |
+                 VK_IMAGE_USAGE_STORAGE_BIT |
+                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .dedicatedAllocation = true,
+        .debugName = m_debugName
+    });
+    if (!imgRes.has_value()) {
+        const auto err = (imgRes.error() == rhi::ImageError::ViewCreationFailed)
+            ? VisibilityBufferError::ImageViewCreationFailed
+            : VisibilityBufferError::ImageCreationFailed;
+        return std::unexpected(err);
     }
-
-    VkImageViewCreateInfo viewInfo{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = m_image,
-        .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = Format,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1
-        }
-    };
-
-    res = vkCreateImageView(device, &viewInfo, nullptr, &m_imageView);
-    VPX_VK_CHECK(res, "vkCreateImageView (VisibilityBuffer)");
-    if (res != VK_SUCCESS) {
-        vmaDestroyImage(m_context->GetAllocator(), m_image, m_allocation);
-        m_image = VK_NULL_HANDLE;
-        m_allocation = VK_NULL_HANDLE;
-        return std::unexpected(VisibilityBufferError::ImageViewCreationFailed);
-    }
-
-#ifndef NDEBUG
-    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_image, m_debugName);
-    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_imageView, m_debugName + "_View");
-#endif
-
+    m_image = std::move(imgRes.value());
     return {};
 }
 
@@ -149,13 +85,11 @@ std::expected<void, VisibilityBufferError> VisibilityBuffer::Resize(uint32_t wid
     if (width == 0 || height == 0) {
         return std::unexpected(VisibilityBufferError::InvalidDimensions);
     }
-
-    if (m_extent.width == width && m_extent.height == height) {
+    if (m_image && m_extent.width == width && m_extent.height == height) {
         return {};
     }
 
     Destroy();
-
     m_extent = { width, height };
     auto res = CreateInternal();
     if (res.has_value()) {
@@ -170,35 +104,18 @@ VkRenderingAttachmentInfo VisibilityBuffer::GetColorAttachmentInfo(
 ) const noexcept {
     return VkRenderingAttachmentInfo{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = m_imageView,
+        .imageView = GetImageView(),
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = loadOp,
         .storeOp = storeOp,
         .clearValue = {
-            .color = {
-                // 0xFFFFFFFF for both meshletID and primitiveID (empty/background sentinel)
-                .uint32 = { 0xFFFFFFFF, 0xFFFFFFFF, 0, 0 }
-            }
+            .color = { .uint32 = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u } }
         }
     };
 }
 
 void VisibilityBuffer::Destroy() noexcept {
-    if (!m_context) return;
-
-    VkDevice device = m_context->GetDevice();
-    VmaAllocator allocator = m_context->GetAllocator();
-
-    if (m_imageView != VK_NULL_HANDLE) {
-        vkDestroyImageView(device, m_imageView, nullptr);
-        m_imageView = VK_NULL_HANDLE;
-    }
-
-    if (m_image != VK_NULL_HANDLE && m_allocation != VK_NULL_HANDLE) {
-        vmaDestroyImage(allocator, m_image, m_allocation);
-        m_image = VK_NULL_HANDLE;
-        m_allocation = VK_NULL_HANDLE;
-    }
+    m_image.reset();
 }
 
 } // End of namespace vpx::renderer

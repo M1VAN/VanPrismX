@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rhi/pipeline/bindless_slot_allocator.h"
 #include "rhi/resources/image.h"
 #include "rhi/resources/sampler.h"
 #include "rhi/vulkan/context.h"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 namespace vpx::rhi {
@@ -42,33 +44,6 @@ enum class FallbackTextureSlot : uint32_t {
     DefaultBlackSrgb   = 3,
     ErrorCheckerboard  = 4,
     Count              = 5
-};
-
-// Generational handle packed into 32 bits: [generation:11 | isCubemap:1 | index:20]
-// - index (bits 0..19): descriptor slot in g_textures[] / g_cubemaps[]
-// - isCubemap (bit 20): 0 = 2D texture (binding 0), 1 = cubemap (binding 2)
-// - generation (bits 21..31): version counter incremented on destroy to reject stale handles after slot reuse
-struct TextureHandle {
-    static constexpr uint32_t k_Invalid = ~0u;
-    static constexpr uint32_t k_IndexMask = 0x000FFFFFu;
-    static constexpr uint32_t k_GenerationMask = 0x7FFu; // 11 bits (0..2047)
-
-    uint32_t value = k_Invalid;
-
-    [[nodiscard]] bool IsValid() const noexcept { return value != k_Invalid; }
-    [[nodiscard]] uint32_t GetIndex() const noexcept { return value & k_IndexMask; }
-    [[nodiscard]] bool IsCubemap() const noexcept { return ((value >> 20u) & 1u) != 0u; }
-    [[nodiscard]] uint32_t GetGeneration() const noexcept { return value >> 21u; }
-
-    [[nodiscard]] static constexpr TextureHandle Pack(
-        uint32_t index,
-        uint32_t generation,
-        bool isCubemap = false
-    ) noexcept {
-        return TextureHandle{
-            ((generation & k_GenerationMask) << 21u) | ((isCubemap ? 1u : 0u) << 20u) | (index & k_IndexMask)
-        };
-    }
 };
 
 class BindlessHeap final {
@@ -115,11 +90,10 @@ public:
     [[nodiscard]] uint32_t GetMaxCubemaps() const noexcept { return m_maxCubemaps; }
 
 private:
-    struct AllocatorState;
-
     [[nodiscard]] std::expected<void, BindlessError> InitInternal(const Context& context) noexcept;
     [[nodiscard]] std::expected<void, BindlessError> CreateSamplers() noexcept;
     [[nodiscard]] std::expected<void, BindlessError> CreateAndUploadFallbacks() noexcept;
+    [[nodiscard]] std::expected<TextureHandle, BindlessError> RegisterView(VkImageView view, bool isCubemap) noexcept;
 
     const Context* m_context = nullptr;
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
@@ -132,7 +106,8 @@ private:
 
     std::array<std::unique_ptr<Sampler>, static_cast<size_t>(SamplerPreset::Count)> m_samplers;
     std::array<std::unique_ptr<Image>, static_cast<size_t>(FallbackTextureSlot::Count)> m_fallbackImages;
-    std::unique_ptr<AllocatorState> m_alloc;
+    std::unique_ptr<BindlessSlotAllocator> m_alloc;
+    std::unique_ptr<std::mutex> m_descriptorUpdateMutex;
 };
 
 } // namespace vpx::rhi

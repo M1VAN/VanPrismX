@@ -112,6 +112,7 @@ std::expected<void, ImageError> Image::InitInternal(const ImageCreateInfo& info)
     };
 
     VmaAllocationCreateInfo allocInfo{};
+    allocInfo.flags = info.dedicatedAllocation ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
     allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
     VkResult allocRes = vmaCreateImage(
