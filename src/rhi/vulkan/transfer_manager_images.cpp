@@ -350,12 +350,7 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
                         return std::unexpected(TransferError::SubmitFailed);
                     }
                     WaitUntilComplete(waitVal);
-                    if (srcByteOffset > upload.pixelBytes.size() ||
-                    bandBytes > upload.pixelBytes.size() - srcByteOffset) {
-                    return std::unexpected(TransferError::SubmitFailed);
-                }
-
-                m_ring.Reclaim(QueryCompletedTimeline());
+                    m_ring.Reclaim(QueryCompletedTimeline());
                 }
 
                 if (activeBatch == nullptr) {

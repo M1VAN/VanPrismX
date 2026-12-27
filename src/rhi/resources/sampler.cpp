@@ -2,11 +2,10 @@
 
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
-#include <bit>
-#include <string>
 
 namespace vpx::rhi {
 
@@ -103,18 +102,7 @@ std::expected<void, SamplerError> Sampler::InitInternal(const SamplerCreateInfo&
         return std::unexpected(SamplerError::CreationFailed);
     }
 
-#ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT != nullptr && !info.debugName.empty()) {
-        std::string nameStr(info.debugName);
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .objectType = VK_OBJECT_TYPE_SAMPLER,
-            .objectHandle = std::bit_cast<uint64_t>(m_sampler),
-            .pObjectName = nameStr.c_str()
-        };
-        vkSetDebugUtilsObjectNameEXT(m_context->GetDevice(), &nameInfo);
-    }
-#endif
+    SetDebugObjectName(m_context->GetDevice(), VK_OBJECT_TYPE_SAMPLER, m_sampler, info.debugName);
 
     return {};
 }

@@ -264,4 +264,28 @@ TEST(RingAllocatorTest, GetMaxChunkSizeAccountsForAsanRedzone) {
 #endif
 }
 
+TEST(RingAllocatorTest, DestructorUnpoisonsBackingMemoryWithActiveAllocations) {
+    constexpr size_t k_Capacity = 256;
+    std::vector<uint8_t> backing(k_Capacity, 0x11u);
+    {
+        vpx::core::RingAllocator ring(backing.size(), backing.data(), /*poisonOnRetire=*/true);
+        const auto a = ring.Allocate(64, 16);
+        ASSERT_TRUE(a.has_value());
+        ring.Retire(1);
+        const auto b = ring.Allocate(48, 16);
+        ASSERT_TRUE(b.has_value());
+        // Intentionally drop ring while 'a' is poisoned-retired, 'b' is live (with 8B redzone),
+        // and tail bytes are poisoned-free. ~RingAllocator() must unpoison the entire buffer.
+    }
+
+#ifdef VPX_ASAN_ACTIVE
+    for (size_t i = 0; i < k_Capacity; ++i) {
+        ASSERT_EQ(__asan_address_is_poisoned(backing.data() + i), 0)
+            << "Backing byte " << i << " remained ASan-poisoned after ~RingAllocator()";
+    }
+#endif
+    std::memset(backing.data(), 0x22, backing.size());
+    EXPECT_EQ(backing.back(), 0x22u);
+}
+
 } // namespace

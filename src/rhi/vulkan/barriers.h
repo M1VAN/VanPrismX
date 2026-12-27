@@ -85,4 +85,71 @@ inline void CmdImageBarrier(
     CmdImageBarriers(cmd, { &barrier, 1u });
 }
 
+[[nodiscard]] constexpr VkBufferMemoryBarrier2 MakeBufferBarrier(
+    VkBuffer buffer,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask,
+    VkDeviceSize offset = 0u,
+    VkDeviceSize size = VK_WHOLE_SIZE,
+    uint32_t srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    uint32_t dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED
+) noexcept {
+    return VkBufferMemoryBarrier2{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+        .pNext = nullptr,
+        .srcStageMask = srcStageMask,
+        .srcAccessMask = srcAccessMask,
+        .dstStageMask = dstStageMask,
+        .dstAccessMask = dstAccessMask,
+        .srcQueueFamilyIndex = srcQueueFamilyIndex,
+        .dstQueueFamilyIndex = dstQueueFamilyIndex,
+        .buffer = buffer,
+        .offset = offset,
+        .size = size
+    };
+}
+
+inline void CmdBufferBarriers(
+    VkCommandBuffer cmd,
+    std::span<const VkBufferMemoryBarrier2> barriers
+) noexcept {
+    if (barriers.empty()) {
+        return;
+    }
+    const VkDependencyInfo dep{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .bufferMemoryBarrierCount = static_cast<uint32_t>(barriers.size()),
+        .pBufferMemoryBarriers = barriers.data()
+    };
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+inline void CmdBufferBarrier(
+    VkCommandBuffer cmd,
+    VkBuffer buffer,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask,
+    VkDeviceSize offset = 0u,
+    VkDeviceSize size = VK_WHOLE_SIZE,
+    uint32_t srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    uint32_t dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED
+) noexcept {
+    const VkBufferMemoryBarrier2 barrier = MakeBufferBarrier(
+        buffer,
+        srcStageMask,
+        srcAccessMask,
+        dstStageMask,
+        dstAccessMask,
+        offset,
+        size,
+        srcQueueFamilyIndex,
+        dstQueueFamilyIndex
+    );
+    CmdBufferBarriers(cmd, { &barrier, 1u });
+}
+
 } // namespace vpx::rhi

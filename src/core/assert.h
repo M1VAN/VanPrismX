@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/logging.h"
+
 // Platform debug breakpoint
 #if defined(_MSC_VER)
     #define VPX_DEBUG_BREAK() __debugbreak()

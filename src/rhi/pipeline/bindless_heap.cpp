@@ -3,6 +3,7 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/resources/buffer.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
@@ -31,34 +32,6 @@ struct BindlessHeap::AllocatorState {
     std::vector<uint16_t> cubemapGenerations;
     std::deque<PendingDelete> pendingDeletes;
 };
-
-namespace {
-
-void SetBindlessDebugName(
-    VkDevice device,
-    VkObjectType type,
-    uint64_t handle,
-    const char* name
-) noexcept {
-#ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT != nullptr && handle != 0 && name != nullptr) {
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .objectType = type,
-            .objectHandle = handle,
-            .pObjectName = name
-        };
-        vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
-    }
-#else
-    (void)device;
-    (void)type;
-    (void)handle;
-    (void)name;
-#endif
-}
-
-} // namespace
 
 std::string_view BindlessErrorToString(BindlessError error) noexcept {
     switch (error) {
@@ -175,8 +148,7 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
     if (poolRes != VK_SUCCESS) {
         return std::unexpected(BindlessError::PoolCreationFailed);
     }
-    SetBindlessDebugName(device, VK_OBJECT_TYPE_DESCRIPTOR_POOL, reinterpret_cast<uint64_t>(m_pool),
-                         "BindlessHeap_DescriptorPool");
+    SetDebugObjectName(device, VK_OBJECT_TYPE_DESCRIPTOR_POOL, m_pool, "BindlessHeap_DescriptorPool");
 
     // 2. Create Set 0 Layout (Decoupled g_textures[], g_samplers[16], g_cubemaps[])
     const std::array<VkDescriptorSetLayoutBinding, 3> bindings = {{
@@ -227,8 +199,7 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
     if (layoutRes != VK_SUCCESS) {
         return std::unexpected(BindlessError::LayoutCreationFailed);
     }
-    SetBindlessDebugName(device, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, reinterpret_cast<uint64_t>(m_layout),
-                         "BindlessHeap_Set0_Layout");
+    SetDebugObjectName(device, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, m_layout, "BindlessHeap_Set0_Layout");
 
     // 3. Allocate Single Global Set 0
     VkDescriptorSetAllocateInfo allocInfo{
@@ -242,8 +213,7 @@ std::expected<void, BindlessError> BindlessHeap::InitInternal(const Context& con
     if (allocRes != VK_SUCCESS) {
         return std::unexpected(BindlessError::SetAllocationFailed);
     }
-    SetBindlessDebugName(device, VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(m_set),
-                         "BindlessHeap_Set0");
+    SetDebugObjectName(device, VK_OBJECT_TYPE_DESCRIPTOR_SET, m_set, "BindlessHeap_Set0");
 
     // 4. Populate Canonical Samplers & Permanent Fallback Textures (Slots 0..4)
     if (auto sampRes = CreateSamplers(); !sampRes.has_value()) {

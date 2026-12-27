@@ -2,6 +2,7 @@
 
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
@@ -10,34 +11,6 @@
 #include <utility>
 
 namespace vpx::rhi {
-
-namespace {
-
-void SetDebugObjectName(
-    VkDevice device,
-    VkObjectType objectType,
-    uint64_t handle,
-    const char* name
-) noexcept {
-#ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT != nullptr && handle != 0 && name != nullptr) {
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .objectType = objectType,
-            .objectHandle = handle,
-            .pObjectName = name
-        };
-        vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
-    }
-#else
-    (void)device;
-    (void)objectType;
-    (void)handle;
-    (void)name;
-#endif
-}
-
-} // namespace
 
 std::string_view TransferErrorToString(TransferError error) noexcept {
     switch (error) {
@@ -166,8 +139,7 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
     if (semRes != VK_SUCCESS) {
         return std::unexpected(TransferError::TimelineSemaphoreCreationFailed);
     }
-    SetDebugObjectName(device, VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(m_transferTimeline),
-                       "TransferManager_TimelineSemaphore");
+    SetDebugObjectName(device, VK_OBJECT_TYPE_SEMAPHORE, m_transferTimeline, "TransferManager_TimelineSemaphore");
 
     for (uint32_t i = 0; i < k_MaxInFlightBatches; ++i) {
         VkCommandPoolCreateInfo poolInfo{
@@ -184,7 +156,7 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
         char poolName[48];
         auto poolNameRes = std::format_to_n(poolName, sizeof(poolName) - 1, "TransferManager_Pool_{}", i);
         *poolNameRes.out = '\0';
-        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_POOL, reinterpret_cast<uint64_t>(m_batches[i].pool), poolName);
+        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_POOL, m_batches[i].pool, poolName);
 
         VkCommandBufferAllocateInfo allocInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -201,7 +173,7 @@ std::expected<void, TransferError> TransferManager::InitInternal(const TransferM
         char cmdName[48];
         auto cmdNameRes = std::format_to_n(cmdName, sizeof(cmdName) - 1, "TransferManager_Cmd_{}", i);
         *cmdNameRes.out = '\0';
-        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_BUFFER, reinterpret_cast<uint64_t>(m_batches[i].cmd), cmdName);
+        SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_BUFFER, m_batches[i].cmd, cmdName);
     }
 
     VPX_LOG_INFO(RHI, "TransferManager initialized: {} MiB staging ring, transferFamily={}, graphicsFamily={}, QFOT={}",
@@ -237,10 +209,9 @@ void TransferManager::Destroy() noexcept {
         m_transferTimeline = VK_NULL_HANDLE;
     }
 
-    // Unpoison staging ring before VMA destroys/unmaps the host-visible buffer
-    m_ring.UnpoisonAll();
-    m_stagingBuffer.reset();
+    // Unpoison and detach staging ring before VMA destroys/unmaps the host-visible buffer
     m_ring = core::RingAllocator(0);
+    m_stagingBuffer.reset();
     m_timelineCounter = 0;
     m_nextBatchIndex = 0;
     m_transferQueue = VK_NULL_HANDLE;
@@ -327,6 +298,8 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitBatch(
             dstBarriers = heapBarriers.data();
         }
 
+        // Barrier: Uploaded device-local buffers, COPY_WRITE -> QFOT release (dedicated transfer)
+        // or SHADER_STORAGE_READ (shared queue), making DMA writes visible to graphics/compute shaders.
         uint32_t barrierCount = 0;
         for (VkBuffer buf : releaseBuffers) {
             if (!m_sharedGraphicsQueue) {
@@ -533,6 +506,8 @@ void TransferManager::RecordAcquireBarriers(
         dstBarriers = heapBarriers.data();
     }
 
+    // Barrier: Uploaded device-local buffers, QFOT acquire (transfer -> graphics family),
+    // making released DMA writes visible to task/mesh/compute shader storage reads.
     uint32_t barrierCount = 0;
     for (VkBuffer buf : buffers) {
         if (buf == VK_NULL_HANDLE) {

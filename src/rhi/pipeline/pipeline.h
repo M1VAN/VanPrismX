@@ -48,6 +48,8 @@ struct PipelineCreateInfo {
     // Push Constants (up to 128 bytes)
     uint32_t pushConstantSize = 0;
     VkShaderStageFlags pushConstantStages = VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    std::string_view debugName = "GraphicsPipeline";
 };
 
 class Pipeline final {
@@ -78,7 +80,6 @@ public:
 
 private:
     std::expected<void, PipelineError> InitInternal(const PipelineCreateInfo& info) noexcept;
-    static std::expected<VkShaderModule, PipelineError> CreateShaderModule(VkDevice device, const std::filesystem::path& path) noexcept;
 
     const Context* m_context = nullptr;
     VkPipeline m_pipeline = VK_NULL_HANDLE;

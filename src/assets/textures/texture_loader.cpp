@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 
 namespace vpx::assets {
 
@@ -29,35 +30,44 @@ bool IsKtx2Stream(std::span<const uint8_t> bytes) noexcept {
     return std::memcmp(bytes.data(), k_Ktx2Magic.data(), k_Ktx2Magic.size()) == 0;
 }
 
+struct KtxTextureDeleter {
+    void operator()(ktxTexture2* tex) const noexcept {
+        if (tex != nullptr) {
+            ktxTexture_Destroy(ktxTexture(tex));
+        }
+    }
+};
+using UniqueKtxTexture2 = std::unique_ptr<ktxTexture2, KtxTextureDeleter>;
+
 std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     std::span<const uint8_t> bytes,
     TextureSemantic semantic,
     bool allowBlockCompression,
     std::string_view debugName
 ) noexcept {
-    ktxTexture2* kTex = nullptr;
+    ktxTexture2* rawTex = nullptr;
     KTX_error_code err = ktxTexture2_CreateFromMemory(
         bytes.data(),
         bytes.size(),
         KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT,
-        &kTex
+        &rawTex
     );
-    if (err != KTX_SUCCESS || kTex == nullptr) {
+    if (err != KTX_SUCCESS || rawTex == nullptr) {
         VPX_LOG_ERROR(Asset, "ktxTexture2_CreateFromMemory failed for '{}': {}",
                       debugName, ktxErrorString(err));
         return std::unexpected(TextureLoadError::DecodeFailed);
     }
+    UniqueKtxTexture2 kTex(rawTex);
 
-    if (ktxTexture2_NeedsTranscoding(kTex)) {
+    if (ktxTexture2_NeedsTranscoding(kTex.get())) {
         ktx_transcode_fmt_e targetFmt = KTX_TTF_RGBA32;
         if (allowBlockCompression) {
             targetFmt = (semantic == TextureSemantic::NormalMap) ? KTX_TTF_BC5_RG : KTX_TTF_BC7_RGBA;
         }
-        err = ktxTexture2_TranscodeBasis(kTex, targetFmt, 0);
+        err = ktxTexture2_TranscodeBasis(kTex.get(), targetFmt, 0);
         if (err != KTX_SUCCESS) {
             VPX_LOG_ERROR(Asset, "ktxTexture2_TranscodeBasis failed for '{}': {}",
                           debugName, ktxErrorString(err));
-            ktxTexture_Destroy(ktxTexture(kTex));
             return std::unexpected(TextureLoadError::TranscodeFailed);
         }
     }
@@ -83,7 +93,7 @@ std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     size_t totalBytes = 0;
     out.mips.reserve(out.mipLevels);
     for (uint32_t mip = 0; mip < out.mipLevels; ++mip) {
-        const size_t mipSize = ktxTexture_GetImageSize(ktxTexture(kTex), mip);
+        const size_t mipSize = ktxTexture_GetImageSize(ktxTexture(kTex.get()), mip);
         out.mips.push_back(DecodedMip{
             .width = std::max(1u, out.width >> mip),
             .height = std::max(1u, out.height >> mip),
@@ -94,20 +104,18 @@ std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     }
 
     out.pixelBytes.resize(totalBytes);
-    const ktx_uint8_t* srcData = ktxTexture_GetData(ktxTexture(kTex));
+    const ktx_uint8_t* srcData = ktxTexture_GetData(ktxTexture(kTex.get()));
     for (uint32_t mip = 0; mip < out.mipLevels; ++mip) {
         ktx_size_t srcOffset = 0;
-        KTX_error_code offsetErr = ktxTexture_GetImageOffset(ktxTexture(kTex), mip, 0, 0, &srcOffset);
+        KTX_error_code offsetErr = ktxTexture_GetImageOffset(ktxTexture(kTex.get()), mip, 0, 0, &srcOffset);
         if (offsetErr != KTX_SUCCESS) {
             VPX_LOG_ERROR(Asset, "ktxTexture_GetImageOffset failed for '{}' mip {}: {}",
                           debugName, mip, ktxErrorString(offsetErr));
-            ktxTexture_Destroy(ktxTexture(kTex));
             return std::unexpected(TextureLoadError::DecodeFailed);
         }
         std::memcpy(out.pixelBytes.data() + out.mips[mip].byteOffset, srcData + srcOffset, out.mips[mip].byteSize);
     }
 
-    ktxTexture_Destroy(ktxTexture(kTex));
     return out;
 }
 

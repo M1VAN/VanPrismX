@@ -2,6 +2,7 @@
 
 #include "core/logging.h"
 #include "core/profiler.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
@@ -21,27 +22,6 @@ namespace {
 
 [[nodiscard]] uint32_t ComputeMipCount(VkExtent2D extent) noexcept {
     return static_cast<uint32_t>(std::bit_width(std::max(extent.width, extent.height)));
-}
-
-void SetDebugName(
-    [[maybe_unused]] VkDevice device,
-    [[maybe_unused]] VkObjectType type,
-    [[maybe_unused]] uint64_t handle,
-    [[maybe_unused]] std::string_view name
-) noexcept {
-#ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT == nullptr || name.empty()) {
-        return;
-    }
-    const std::string nameStr(name);
-    const VkDebugUtilsObjectNameInfoEXT nameInfo{
-        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-        .objectType = type,
-        .objectHandle = handle,
-        .pObjectName = nameStr.c_str()
-    };
-    vkSetDebugUtilsObjectNameEXT(device, &nameInfo);
-#endif
 }
 
 } // namespace
@@ -174,7 +154,7 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
     if (res != VK_SUCCESS) {
         return std::unexpected(HiZPyramidError::ImageCreationFailed);
     }
-    SetDebugName(device, VK_OBJECT_TYPE_IMAGE, std::bit_cast<uint64_t>(m_image), m_debugName);
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE, m_image, m_debugName);
 
     const VkImageViewCreateInfo fullViewInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -196,8 +176,8 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
         return std::unexpected(HiZPyramidError::ImageViewCreationFailed);
     }
 #ifndef NDEBUG
-    SetDebugName(device, VK_OBJECT_TYPE_IMAGE_VIEW, std::bit_cast<uint64_t>(m_fullView),
-                 std::format("{}_FullView", m_debugName));
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_fullView,
+                            std::format("{}_FullView", m_debugName));
 #endif
 
     m_mipViews.resize(m_mipCount, VK_NULL_HANDLE);
@@ -222,8 +202,8 @@ std::expected<void, HiZPyramidError> HiZPyramid::CreateInternal() noexcept {
             return std::unexpected(HiZPyramidError::ImageViewCreationFailed);
         }
 #ifndef NDEBUG
-        SetDebugName(device, VK_OBJECT_TYPE_IMAGE_VIEW, std::bit_cast<uint64_t>(m_mipViews[mip]),
-                     std::format("{}_Mip{}", m_debugName, mip));
+        rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_IMAGE_VIEW, m_mipViews[mip],
+                                std::format("{}_Mip{}", m_debugName, mip));
 #endif
     }
 

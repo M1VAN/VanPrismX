@@ -3,11 +3,32 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/pipeline/compute_pipeline.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <mutex>
 
 namespace vpx::renderer {
+
+namespace {
+
+// Local RAII guard for the transient one-shot DFG LUT command pool.
+struct ScopedCommandPool {
+    VkDevice device = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+
+    ScopedCommandPool() = default;
+    ScopedCommandPool(VkDevice dev, VkCommandPool p) noexcept : device(dev), pool(p) {}
+    ~ScopedCommandPool() {
+        if (device != VK_NULL_HANDLE && pool != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(device, pool, nullptr);
+        }
+    }
+    ScopedCommandPool(const ScopedCommandPool&) = delete;
+    ScopedCommandPool& operator=(const ScopedCommandPool&) = delete;
+};
+
+} // namespace
 
 std::string_view DfgLutErrorToString(DfgLutError error) noexcept {
     switch (error) {
@@ -64,31 +85,33 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
     VkDevice device = context.GetDevice();
     const uint32_t graphicsFamily = context.GetQueueFamilies().graphics.value();
 
-    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandPool rawPool = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo poolInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
         .queueFamilyIndex = graphicsFamily
     };
-    VkResult poolRes = vkCreateCommandPool(device, &poolInfo, nullptr, &pool);
+    VkResult poolRes = vkCreateCommandPool(device, &poolInfo, nullptr, &rawPool);
     VPX_VK_CHECK(poolRes, "vkCreateCommandPool (DfgLut)");
     if (poolRes != VK_SUCCESS) {
         return std::unexpected(DfgLutError::DispatchFailed);
     }
+    ScopedCommandPool poolGuard(device, rawPool);
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_POOL, rawPool, "DfgLut_TransientPool");
 
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkCommandBufferAllocateInfo cmdAlloc{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool,
+        .commandPool = rawPool,
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
         .commandBufferCount = 1
     };
     VkResult allocRes = vkAllocateCommandBuffers(device, &cmdAlloc, &cmd);
     VPX_VK_CHECK(allocRes, "vkAllocateCommandBuffers (DfgLut)");
     if (allocRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
         return std::unexpected(DfgLutError::DispatchFailed);
     }
+    rhi::SetDebugObjectName(device, VK_OBJECT_TYPE_COMMAND_BUFFER, cmd, "DfgLut_Cmd");
 
     VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -97,7 +120,6 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
     VkResult beginRes = vkBeginCommandBuffer(cmd, &beginInfo);
     VPX_VK_CHECK(beginRes, "vkBeginCommandBuffer (DfgLut)");
     if (beginRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
         return std::unexpected(DfgLutError::DispatchFailed);
     }
 
@@ -167,7 +189,6 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
     VkResult endRes = vkEndCommandBuffer(cmd);
     VPX_VK_CHECK(endRes, "vkEndCommandBuffer (DfgLut)");
     if (endRes != VK_SUCCESS) {
-        vkDestroyCommandPool(device, pool, nullptr);
         return std::unexpected(DfgLutError::DispatchFailed);
     }
 
@@ -199,7 +220,6 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
     if (submitRes == VK_SUCCESS) {
         VPX_VK_CHECK(waitRes, "vkQueueWaitIdle (DfgLut)");
     }
-    vkDestroyCommandPool(device, pool, nullptr);
 
     if (submitRes != VK_SUCCESS || waitRes != VK_SUCCESS) {
         return std::unexpected(DfgLutError::DispatchFailed);

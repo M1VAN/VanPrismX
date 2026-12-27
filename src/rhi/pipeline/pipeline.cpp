@@ -1,11 +1,24 @@
-#include "core/profiler.h"
 #include "rhi/pipeline/pipeline.h"
+
+#include "core/profiler.h"
+#include "rhi/pipeline/shader_module.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
-#include <fstream>
+#include <string>
 #include <vector>
 
 namespace vpx::rhi {
+
+namespace {
+
+[[nodiscard]] PipelineError MapShaderModuleError(ShaderModuleError err) noexcept {
+    return (err == ShaderModuleError::FileNotFound)
+        ? PipelineError::ShaderFileNotFound
+        : PipelineError::ShaderModuleCreationFailed;
+}
+
+} // namespace
 
 std::string_view PipelineErrorToString(PipelineError error) noexcept {
     switch (error) {
@@ -45,35 +58,6 @@ Pipeline& Pipeline::operator=(Pipeline&& other) noexcept {
     return *this;
 }
 
-std::expected<VkShaderModule, PipelineError> Pipeline::CreateShaderModule(VkDevice device, const std::filesystem::path& path) noexcept {
-    std::ifstream file(path, std::ios::ate | std::ios::binary);
-    if (!file.is_open()) {
-        VPX_LOG_ERROR(RHI, "Failed to open SPIR-V file: {}", path.string());
-        return std::unexpected(PipelineError::ShaderFileNotFound);
-    }
-
-    size_t fileSize = static_cast<size_t>(file.tellg());
-    std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(buffer.data()), fileSize);
-    file.close();
-
-    VkShaderModuleCreateInfo createInfo{
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = fileSize,
-        .pCode = buffer.data()
-    };
-
-    VkShaderModule shaderModule = VK_NULL_HANDLE;
-    VkResult res = vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule);
-    VPX_VK_CHECK(res, "vkCreateShaderModule");
-    if (res != VK_SUCCESS) {
-        return std::unexpected(PipelineError::ShaderModuleCreationFailed);
-    }
-
-    return shaderModule;
-}
-
 std::expected<std::unique_ptr<Pipeline>, PipelineError>
 Pipeline::Create(const PipelineCreateInfo& info) noexcept {
     VPX_PROFILE_ZONE_COLOR("Pipeline::Create", ::vpx::profile_color::Pipeline); // Profile compilation time
@@ -95,34 +79,36 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
     m_context = info.context;
     VkDevice device = m_context->GetDevice();
 
-    // 1. Create Shader Modules
-    auto meshModuleResult = CreateShaderModule(device, info.meshShaderPath);
-    if (!meshModuleResult.has_value()) return std::unexpected(meshModuleResult.error());
-    VkShaderModule meshModule = meshModuleResult.value();
-
-    auto fragModuleResult = CreateShaderModule(device, info.fragmentShaderPath);
-    if (!fragModuleResult.has_value()) {
-        vkDestroyShaderModule(device, meshModule, nullptr);
-        return std::unexpected(fragModuleResult.error());
+    // 1. Create Shader Modules (RAII: destroyed automatically on scope exit)
+    auto meshModuleResult = ShaderModule::Create(device, info.meshShaderPath);
+    if (!meshModuleResult.has_value()) {
+        return std::unexpected(MapShaderModuleError(meshModuleResult.error()));
     }
-    VkShaderModule fragModule = fragModuleResult.value();
+    ShaderModule meshModule = std::move(meshModuleResult.value());
 
-    VkShaderModule taskModule = VK_NULL_HANDLE;
+    auto fragModuleResult = ShaderModule::Create(device, info.fragmentShaderPath);
+    if (!fragModuleResult.has_value()) {
+        return std::unexpected(MapShaderModuleError(fragModuleResult.error()));
+    }
+    ShaderModule fragModule = std::move(fragModuleResult.value());
+
+    ShaderModule taskModule;
     if (!info.taskShaderPath.empty()) {
-        auto taskModuleResult = CreateShaderModule(device, info.taskShaderPath);
-        if (taskModuleResult.has_value()) {
-            taskModule = taskModuleResult.value();
+        auto taskModuleResult = ShaderModule::Create(device, info.taskShaderPath);
+        if (!taskModuleResult.has_value()) {
+            return std::unexpected(MapShaderModuleError(taskModuleResult.error()));
         }
+        taskModule = std::move(taskModuleResult.value());
     }
 
     // 2. Setup Shader Stage Infos
     std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
 
-    if (taskModule != VK_NULL_HANDLE) {
+    if (taskModule.IsValid()) {
         shaderStages.push_back(VkPipelineShaderStageCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = VK_SHADER_STAGE_TASK_BIT_EXT,
-            .module = taskModule,
+            .module = taskModule.GetHandle(),
             .pName = "main"
         });
     }
@@ -130,14 +116,14 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
     shaderStages.push_back(VkPipelineShaderStageCreateInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_MESH_BIT_EXT,
-        .module = meshModule,
+        .module = meshModule.GetHandle(),
         .pName = "main"
     });
 
     shaderStages.push_back(VkPipelineShaderStageCreateInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-        .module = fragModule,
+        .module = fragModule.GetHandle(),
         .pName = "main"
     });
 
@@ -159,9 +145,6 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
     VkResult layoutRes = vkCreatePipelineLayout(device, &layoutInfo, nullptr, &m_pipelineLayout);
     VPX_VK_CHECK(layoutRes, "vkCreatePipelineLayout");
     if (layoutRes != VK_SUCCESS) {
-        vkDestroyShaderModule(device, meshModule, nullptr);
-        vkDestroyShaderModule(device, fragModule, nullptr);
-        if (taskModule) vkDestroyShaderModule(device, taskModule, nullptr);
         return std::unexpected(PipelineError::PipelineLayoutCreationFailed);
     }
 
@@ -247,16 +230,19 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
     VkResult pipelineRes = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline);
     VPX_VK_CHECK(pipelineRes, "vkCreateGraphicsPipelines (Mesh Shader)");
 
-    // 11. Destroy Temporary Shader Modules
-    vkDestroyShaderModule(device, meshModule, nullptr);
-    vkDestroyShaderModule(device, fragModule, nullptr);
-    if (taskModule) vkDestroyShaderModule(device, taskModule, nullptr);
-
     if (pipelineRes != VK_SUCCESS) {
         return std::unexpected(PipelineError::PipelineCreationFailed);
     }
 
-    VPX_LOG_INFO(RHI, "Created Vulkan 1.3 Mesh Shader Pipeline successfully");
+#ifndef NDEBUG
+    if (!info.debugName.empty()) {
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE, m_pipeline, info.debugName);
+        const std::string layoutName = std::string(info.debugName) + "_Layout";
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE_LAYOUT, m_pipelineLayout, layoutName);
+    }
+#endif
+
+    VPX_LOG_INFO(RHI, "Created Vulkan 1.3 Mesh Shader Pipeline [{}] successfully", info.debugName);
     return {};
 }
 

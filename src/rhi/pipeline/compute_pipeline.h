@@ -73,11 +73,6 @@ private:
         const ComputePipelineCreateInfo& info
     ) noexcept;
 
-    static std::expected<VkShaderModule, ComputePipelineError> CreateShaderModule(
-        VkDevice device,
-        const std::filesystem::path& path
-    ) noexcept;
-
     const Context* m_context = nullptr;
     VkDescriptorSetLayout m_ownedDescriptorSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;

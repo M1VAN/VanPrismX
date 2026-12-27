@@ -35,7 +35,7 @@ public:
         }
     }
 
-    ~RingAllocator() = default;
+    ~RingAllocator() noexcept { UnpoisonAll(); }
 
     RingAllocator(const RingAllocator&) = delete;
     RingAllocator& operator=(const RingAllocator&) = delete;

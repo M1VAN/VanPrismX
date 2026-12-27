@@ -3,6 +3,7 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/barriers.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <array>
@@ -114,16 +115,8 @@ std::expected<void, ToneMapPassError> ToneMapPass::InitInternal(
         return std::unexpected(ToneMapPassError::DescriptorSetLayoutFailed);
     }
 #ifndef NDEBUG
-    if (vkSetDebugUtilsObjectNameEXT != nullptr) {
-        const std::string layoutName = m_debugName + "_PushDescLayout";
-        VkDebugUtilsObjectNameInfoEXT nameInfo{
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
-            .objectType = VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
-            .objectHandle = reinterpret_cast<uint64_t>(m_pushDescLayout),
-            .pObjectName = layoutName.c_str()
-        };
-        vkSetDebugUtilsObjectNameEXT(context.GetDevice(), &nameInfo);
-    }
+    const std::string layoutName = m_debugName + "_PushDescLayout";
+    rhi::SetDebugObjectName(context.GetDevice(), VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, m_pushDescLayout, layoutName);
 #endif
 
     auto sampRes = rhi::Sampler::Create({

@@ -76,7 +76,12 @@ struct GpuDeviceInfo {
 };
 
 class Context final {
+private:
+    struct PrivateToken { explicit PrivateToken() = default; };
+
 public:
+    explicit Context(PrivateToken) noexcept {}
+
     // Factory Method: Returns either a fully valid Context OR a ContextError
     [[nodiscard]] static std::expected<std::unique_ptr<Context>, ContextError>
     Create(const ContextCreateInfo& info) noexcept;
@@ -122,8 +127,6 @@ public:
     }
 
 private:
-    Context() = default; // Private constructor: Enforces Factory Pattern via Create()
-
     std::expected<void, ContextError> InitInternal(const ContextCreateInfo& info) noexcept;
     [[nodiscard]] std::expected<void, ContextError> CreateInstance(const ContextCreateInfo& info) noexcept;
     bool CreateSurface(const core::Window& window) noexcept;
