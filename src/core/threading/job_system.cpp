@@ -60,6 +60,42 @@ struct JobSystem::Impl {
             }
         }
     }
+    [[nodiscard]] bool StartPinnedIoThread() noexcept {
+        hasIoThread = true;
+        // Mutex + CV instead of std::latch: GCC 16 libstdc++ atomic_wait can skip
+        // the instrumented acquire load on wake, causing a TSan false positive.
+        std::mutex ioReadyMutex;
+        std::condition_variable ioReadyCv;
+        bool ioReady = false;
+        bool ioRegistered = false;
+
+        ioThread = std::thread([this, &ioReadyMutex, &ioReadyCv, &ioReady, &ioRegistered]() {
+            const bool registered = scheduler.RegisterExternalTaskThread();
+            VPX_PROFILE_THREAD_NAME("VPX_Worker_IO");
+            {
+                std::lock_guard<std::mutex> lock(ioReadyMutex);
+                ioRegistered = registered;
+                ioReady = true;
+                // Notify while holding ioReadyMutex so main thread cannot destroy stack ioReadyCv
+                // before notify_one() returns.
+                ioReadyCv.notify_one();
+            }
+
+            // Check local copy: main thread destroys stack `ioRegistered` after ioReadyCv.wait() returns
+            if (!registered) {
+                return;
+            }
+
+            RunIoThreadLoop();
+            scheduler.DeRegisterExternalTaskThread();
+        });
+
+        {
+            std::unique_lock<std::mutex> lock(ioReadyMutex);
+            ioReadyCv.wait(lock, [&ioReady] { return ioReady; });
+        }
+        return ioRegistered;
+    }
 };
 
 namespace {
@@ -120,43 +156,8 @@ JobSystem::Create(const JobSystemCreateInfo& info) noexcept {
 
     impl->scheduler.Initialize(config);
 
-    if (info.reservePinnedIoThread) {
-        impl->hasIoThread = true;
-        // Mutex + CV instead of std::latch: GCC 16 libstdc++ atomic_wait can skip
-        // the instrumented acquire load on wake, causing a TSan false positive.
-        std::mutex ioReadyMutex;
-        std::condition_variable ioReadyCv;
-        bool ioReady = false;
-        bool ioRegistered = false;
-
-        impl->ioThread = std::thread([rawImpl = impl.get(), &ioReadyMutex, &ioReadyCv, &ioReady, &ioRegistered]() {
-            const bool registered = rawImpl->scheduler.RegisterExternalTaskThread();
-            VPX_PROFILE_THREAD_NAME("VPX_Worker_IO");
-            {
-                std::lock_guard<std::mutex> lock(ioReadyMutex);
-                ioRegistered = registered;
-                ioReady = true;
-                // Notify while holding ioReadyMutex so main thread cannot destroy stack ioReadyCv
-                // before notify_one() returns.
-                ioReadyCv.notify_one();
-            }
-
-            // Check local copy: main thread destroys stack `ioRegistered` after ioReadyCv.wait() returns
-            if (!registered) {
-                return;
-            }
-
-            rawImpl->RunIoThreadLoop();
-            rawImpl->scheduler.DeRegisterExternalTaskThread();
-        });
-
-        {
-            std::unique_lock<std::mutex> lock(ioReadyMutex);
-            ioReadyCv.wait(lock, [&ioReady] { return ioReady; });
-        }
-        if (!ioRegistered) {
-            return std::unexpected(JobSystemError::InitFailed);
-        }
+    if (info.reservePinnedIoThread && !impl->StartPinnedIoThread()) {
+        return std::unexpected(JobSystemError::InitFailed);
     }
 
     VPX_LOG_INFO(Core, "JobSystem initialized: {} thread slots ({} workers + main{})",

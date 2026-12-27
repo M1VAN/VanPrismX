@@ -119,34 +119,29 @@ public:
             return ((value + align - 1u) / align) * align;
         };
 
+        const auto commitAllocation = [this](size_t offset, size_t reqSize, size_t consumed, size_t nextHead) noexcept {
+            m_head = (nextHead == m_capacity) ? 0u : nextHead;
+            m_used += consumed;
+            m_pendingBytes += consumed;
+            if (m_backingPtr != nullptr) {
+                VPX_ASAN_UNPOISON(m_backingPtr + offset, reqSize);
+            }
+            return RingAllocation{ .offset = offset, .size = reqSize };
+        };
+
         if (m_head >= m_tail) {
             const size_t alignedHead = alignUp(m_head);
             if (alignedHead + paddedSize <= m_capacity) {
-                const size_t consumed = (alignedHead - m_head) + paddedSize;
-                m_head = alignedHead + paddedSize;
-                if (m_head == m_capacity) {
-                    m_head = 0;
-                }
-                m_used += consumed;
-                m_pendingBytes += consumed;
-                if (m_backingPtr != nullptr) {
-                    VPX_ASAN_UNPOISON(m_backingPtr + alignedHead, size);
-                }
-                return RingAllocation{ .offset = alignedHead, .size = size };
+                return commitAllocation(
+                    alignedHead, size, (alignedHead - m_head) + paddedSize, alignedHead + paddedSize
+                );
             }
             // Wrap around to offset 0; account for tail waste [m_head, m_capacity)
             const size_t wrapWaste = m_capacity - m_head;
             if (wrapWaste + paddedSize > freeBytes || paddedSize > m_tail) {
                 return std::unexpected(RingAllocatorError::RingFull);
             }
-            const size_t consumed = wrapWaste + paddedSize;
-            m_head = paddedSize;
-            m_used += consumed;
-            m_pendingBytes += consumed;
-            if (m_backingPtr != nullptr) {
-                VPX_ASAN_UNPOISON(m_backingPtr, size);
-            }
-            return RingAllocation{ .offset = 0, .size = size };
+            return commitAllocation(0u, size, wrapWaste + paddedSize, paddedSize);
         }
 
         // m_head < m_tail: contiguous free region is [m_head, m_tail)
@@ -154,14 +149,9 @@ public:
         if (alignedHead + paddedSize > m_tail) {
             return std::unexpected(RingAllocatorError::RingFull);
         }
-        const size_t consumed = (alignedHead - m_head) + paddedSize;
-        m_head = alignedHead + paddedSize;
-        m_used += consumed;
-        m_pendingBytes += consumed;
-        if (m_backingPtr != nullptr) {
-            VPX_ASAN_UNPOISON(m_backingPtr + alignedHead, size);
-        }
-        return RingAllocation{ .offset = alignedHead, .size = size };
+        return commitAllocation(
+            alignedHead, size, (alignedHead - m_head) + paddedSize, alignedHead + paddedSize
+        );
     }
 
     // Associates all allocations since the previous Retire() with a GPU timeline value.

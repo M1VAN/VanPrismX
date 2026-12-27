@@ -2,7 +2,6 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/barriers.h"
-#include "rhi/vulkan/vk_check.h"
 
 #include <array>
 
@@ -105,6 +104,50 @@ ResolvePass::InitInternal(
     return {};
 }
 
+namespace {
+
+void PushResolveDescriptors(
+    VkCommandBuffer cmd,
+    VkPipelineLayout layout,
+    uint32_t setIndex,
+    VkImageView visView,
+    VkImageView hdrView
+) noexcept {
+    VkDescriptorImageInfo visImageInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = visView,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    VkDescriptorImageInfo hdrImageInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = hdrView,
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+    };
+    const VkWriteDescriptorSet descriptorWrites[2]{
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .pImageInfo = &visImageInfo
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .pImageInfo = &hdrImageInfo
+        }
+    };
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, setIndex, 2u, descriptorWrites);
+}
+
+} // namespace
+
 void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) noexcept {
     VPX_PROFILE_ZONE_COLOR("ResolvePass::Execute", ::vpx::profile_color::Compute);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Buffer Resolve");
@@ -152,52 +195,13 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         );
     }
 
-    VkDescriptorImageInfo visImageInfo{
-        .sampler = VK_NULL_HANDLE,
-        .imageView = params.visibilityBuffer.GetImageView(),
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
-    VkDescriptorImageInfo hdrImageInfo{
-        .sampler = VK_NULL_HANDLE,
-        .imageView = params.hdrColorBuffer.GetImageView(),
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL
-    };
-
-    VkWriteDescriptorSet descriptorWrites[2]{
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .pNext = nullptr,
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            .pImageInfo = &visImageInfo,
-            .pBufferInfo = nullptr,
-            .pTexelBufferView = nullptr
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .pNext = nullptr,
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 1,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            .pImageInfo = &hdrImageInfo,
-            .pBufferInfo = nullptr,
-            .pTexelBufferView = nullptr
-        }
-    };
-
     const uint32_t pushSetIndex = (params.bindlessDescriptorSet != VK_NULL_HANDLE) ? 1u : 0u;
-    vkCmdPushDescriptorSetKHR(
+    PushResolveDescriptors(
         cmd,
-        VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipeline->GetLayout(),
         pushSetIndex,
-        2,
-        descriptorWrites
+        params.visibilityBuffer.GetImageView(),
+        params.hdrColorBuffer.GetImageView()
     );
 
     ResolvePushConstants pushConstants{

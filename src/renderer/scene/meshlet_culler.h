@@ -186,6 +186,8 @@ private:
         const rhi::Context& context,
         uint32_t capacity
     ) noexcept;
+    void RecordFinalizeDispatch(VkCommandBuffer cmd, bool isPhase2) const noexcept;
+    void RecordPostFinalizeBarriers(VkCommandBuffer cmd) const noexcept;
 
     const rhi::Context* m_context = nullptr;
 

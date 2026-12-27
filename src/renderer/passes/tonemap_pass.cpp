@@ -136,6 +136,7 @@ std::expected<void, ToneMapPassError> ToneMapPass::InitInternal(
     }
     m_linearClampSampler = std::move(sampRes.value());
 
+    const std::string pipeName = m_debugName + "_Pipeline";
     auto pipeRes = rhi::Pipeline::Create(context, rhi::PipelineCreateInfo{
         .meshShaderPath = info.meshShaderPath,
         .fragmentShaderPath = info.fragmentShaderPath,
@@ -146,7 +147,8 @@ std::expected<void, ToneMapPassError> ToneMapPass::InitInternal(
         .depthTest = false,
         .depthWrite = false,
         .pushConstantSize = sizeof(ToneMapPushConstants),
-        .pushConstantStages = VK_SHADER_STAGE_FRAGMENT_BIT
+        .pushConstantStages = VK_SHADER_STAGE_FRAGMENT_BIT,
+        .debugName = pipeName
     });
     if (!pipeRes.has_value()) {
         VPX_LOG_ERROR(Render, "ToneMapPass pipeline creation failed: {}", rhi::PipelineErrorToString(pipeRes.error()));
@@ -157,6 +159,52 @@ std::expected<void, ToneMapPassError> ToneMapPass::InitInternal(
     VPX_LOG_INFO(Render, "Initialized ToneMapPass [{}] (hardware sRGB: {})", m_debugName, m_isSrgbTarget);
     return {};
 }
+
+namespace {
+
+void PushToneMapDescriptors(
+    VkCommandBuffer cmd,
+    VkPipelineLayout layout,
+    VkImageView hdrView,
+    VkSampler sampler
+) noexcept {
+    VkDescriptorImageInfo hdrInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = hdrView,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    VkDescriptorImageInfo sampInfo{
+        .sampler = sampler,
+        .imageView = VK_NULL_HANDLE,
+        .imageLayout = VK_IMAGE_LAYOUT_UNDEFINED
+    };
+    const std::array<VkWriteDescriptorSet, 2> writes = {{
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .pImageInfo = &hdrInfo
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+            .pImageInfo = &sampInfo
+        }
+    }};
+    vkCmdPushDescriptorSetKHR(
+        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0u,
+        static_cast<uint32_t>(writes.size()), writes.data()
+    );
+}
+
+} // namespace
 
 void ToneMapPass::Execute(VkCommandBuffer cmd, const ToneMapPassParams& params) noexcept {
     if (!m_pipeline || !m_linearClampSampler ||
@@ -223,40 +271,8 @@ void ToneMapPass::Execute(VkCommandBuffer cmd, const ToneMapPassParams& params) 
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->GetHandle());
-
-    VkDescriptorImageInfo hdrInfo{
-        .sampler = VK_NULL_HANDLE,
-        .imageView = params.srcHdrColor.GetImageView(),
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
-    VkDescriptorImageInfo sampInfo{
-        .sampler = m_linearClampSampler->GetHandle(),
-        .imageView = VK_NULL_HANDLE,
-        .imageLayout = VK_IMAGE_LAYOUT_UNDEFINED
-    };
-    const std::array<VkWriteDescriptorSet, 2> writes = {{
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            .pImageInfo = &hdrInfo
-        },
-        {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 1,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-            .pImageInfo = &sampInfo
-        }
-    }};
-    vkCmdPushDescriptorSetKHR(
-        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->GetLayout(), 0,
-        static_cast<uint32_t>(writes.size()), writes.data()
+    PushToneMapDescriptors(
+        cmd, m_pipeline->GetLayout(), params.srcHdrColor.GetImageView(), m_linearClampSampler->GetHandle()
     );
 
     const ToneMapPushConstants pc{
@@ -274,25 +290,16 @@ void ToneMapPass::Execute(VkCommandBuffer cmd, const ToneMapPassParams& params) 
     vkCmdEndRendering(cmd);
 
     // Barrier: swapchain image, COLOR_ATTACHMENT_WRITE -> COLOR_ATTACHMENT_READ|WRITE for UiPass (loadOp = LOAD)
-    VkImageMemoryBarrier2 toUi{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = params.dstSwapchainImage,
-        .subresourceRange = VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-    };
-    VkDependencyInfo postDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &toUi
-    };
-    vkCmdPipelineBarrier2(cmd, &postDep);
+    rhi::CmdImageBarrier(
+        cmd,
+        params.dstSwapchainImage,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+    );
 }
 
 } // namespace vpx::renderer
