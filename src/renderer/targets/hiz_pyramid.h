@@ -36,7 +36,7 @@ private:
     struct PrivateToken { explicit PrivateToken() = default; };
 
 public:
-    static constexpr VkFormat Format = VK_FORMAT_R32_SFLOAT;
+    static constexpr VkFormat k_Format = VK_FORMAT_R32_SFLOAT;
 
     explicit HiZPyramid(PrivateToken) noexcept;
     ~HiZPyramid() { Destroy(); }
@@ -64,7 +64,7 @@ public:
     [[nodiscard]] VkImage GetImage() const noexcept { return m_image; }
     [[nodiscard]] VkImageView GetFullView() const noexcept { return m_fullView; }
     [[nodiscard]] VkImageView GetMipView(uint32_t mip) const noexcept;
-    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return Format; }
+    [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return k_Format; }
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] VkExtent2D GetMipExtent(uint32_t mip) const noexcept;
     [[nodiscard]] uint32_t GetWidth() const noexcept { return m_extent.width; }

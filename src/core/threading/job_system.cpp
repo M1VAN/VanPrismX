@@ -132,7 +132,7 @@ JobSystem& JobSystem::operator=(JobSystem&&) noexcept = default;
 
 std::expected<std::unique_ptr<JobSystem>, JobSystemError>
 JobSystem::Create(const JobSystemCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("JobSystem::Create", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("JobSystem::Create", ::vpx::profile_color::k_Compute);
     if (info.workerCount > k_MaxWorkerThreads) {
         return std::unexpected(JobSystemError::InvalidConfig);
     }
@@ -174,7 +174,7 @@ void JobSystem::ParallelForRaw(
     ParallelForCallback callback,
     void* userData
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("JobSystem::ParallelFor", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("JobSystem::ParallelFor", ::vpx::profile_color::k_Compute);
     VPX_ASSERT(m_impl != nullptr, "JobSystem::ParallelFor called on moved-from instance");
     VPX_ASSERT(
         m_impl->scheduler.GetThreadNum() != enki::NO_THREAD_NUM,

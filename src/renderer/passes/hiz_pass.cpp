@@ -116,7 +116,7 @@ void HiZPass::Destroy() noexcept {
 
 std::expected<std::unique_ptr<HiZPass>, HiZPassError>
 HiZPass::Create(const rhi::Context& context, const HiZPassCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("HiZPass::Create", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("HiZPass::Create", ::vpx::profile_color::k_Compute);
 
     auto pass = std::make_unique<HiZPass>(PrivateToken{});
     auto initRes = pass->InitInternal(context, info);
@@ -267,7 +267,7 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("HiZPass::Execute", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("HiZPass::Execute", ::vpx::profile_color::k_Compute);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Hi-Z Pyramid Build");
 
     RecordHiZPreBarriers(cmd, params);

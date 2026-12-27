@@ -77,7 +77,7 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitImageBatch(
 
 std::expected<ImageTransferReceipt, TransferError>
 TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept {
-    VPX_PROFILE_ZONE_COLOR("TransferManager::UploadImages", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("TransferManager::UploadImages", ::vpx::profile_color::k_Compute);
 
     if (!m_context || !m_stagingBuffer) {
         return std::unexpected(TransferError::InvalidContext);
@@ -173,7 +173,7 @@ TransferManager::UploadImages(std::span<const ImageUploadDesc> uploads) noexcept
                     transitionedInitial = true;
                 }
 
-                m_stagingBuffer->Upload(upload.pixelBytes.data() + srcByteOffset, bandBytes, alloc.offset);
+                m_stagingBuffer->Upload(upload.pixelBytes.subspan(srcByteOffset, bandBytes), alloc.offset);
 
                 VkBufferImageCopy2 region{
                     .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
@@ -227,7 +227,7 @@ void TransferManager::RecordImageAcquireAndMipgen(
     VkCommandBuffer graphicsCmd,
     std::span<const PendingImageAcquire> images
 ) const noexcept {
-    VPX_PROFILE_ZONE_COLOR("TransferManager::RecordImageAcquireAndMipgen", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("TransferManager::RecordImageAcquireAndMipgen", ::vpx::profile_color::k_Compute);
 
     if (!m_context || images.empty() || graphicsCmd == VK_NULL_HANDLE) {
         return;

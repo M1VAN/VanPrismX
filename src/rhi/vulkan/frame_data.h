@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <string_view>
 
 namespace vpx::rhi {
 
@@ -67,7 +68,7 @@ public:
     [[nodiscard]] uint64_t GetCurrentTimelineValue() const noexcept { return m_timelineCounter; }
 
 private:
-    std::expected<void, FrameError> InitInternal(const Context* context) noexcept;
+    [[nodiscard]] std::expected<void, FrameError> InitInternal(const Context* context) noexcept;
 
     const Context* m_context = nullptr;
     std::array<FrameData, k_MaxFramesInFlight> m_frames;

@@ -67,7 +67,7 @@ ComputePipeline& ComputePipeline::operator=(ComputePipeline&& other) noexcept {
 
 std::expected<std::unique_ptr<ComputePipeline>, ComputePipelineError>
 ComputePipeline::Create(const Context& context, const ComputePipelineCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("ComputePipeline::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("ComputePipeline::Create", ::vpx::profile_color::k_Pipeline);
 
     auto pipeline = std::make_unique<ComputePipeline>(PrivateToken{});
     auto result = pipeline->InitInternal(context, info);

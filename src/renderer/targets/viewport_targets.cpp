@@ -25,7 +25,7 @@ ViewportTargets::Create(
     uint32_t width,
     uint32_t height
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("ViewportTargets::Create", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("ViewportTargets::Create", ::vpx::profile_color::k_Renderer);
 
     auto targets = std::make_unique<ViewportTargets>(PrivateToken{});
 

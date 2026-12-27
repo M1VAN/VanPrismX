@@ -39,7 +39,7 @@ Sampler& Sampler::operator=(Sampler&& other) noexcept {
 
 std::expected<std::unique_ptr<Sampler>, SamplerError>
 Sampler::Create(const SamplerCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Sampler::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("Sampler::Create", ::vpx::profile_color::k_Pipeline);
 
     if (!info.context || info.context->GetDevice() == VK_NULL_HANDLE) {
         return std::unexpected(SamplerError::InvalidContext);

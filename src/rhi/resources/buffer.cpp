@@ -5,7 +5,9 @@
 #include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
+#include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace vpx::rhi {
 
@@ -83,7 +85,7 @@ void Buffer::Destroy() noexcept {
 
 std::expected<std::unique_ptr<Buffer>, BufferError>
 Buffer::Create(const BufferCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Buffer::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("Buffer::Create", ::vpx::profile_color::k_Pipeline);
 
     if (!info.context) {
         VPX_LOG_ERROR(RHI, "Buffer::Create failed: Null context provided");
@@ -124,20 +126,16 @@ std::expected<void, BufferError> Buffer::InitInternal(const BufferCreateInfo& in
     };
 
     // 3. Configure VmaAllocationCreateInfo based on memoryType
-    VmaAllocationCreateInfo allocInfo{};
-    allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-
-    switch (info.memoryType) {
-        case BufferMemoryType::DeviceLocal:
-            allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-            break;
-        case BufferMemoryType::Upload:
-            allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-            break;
-        case BufferMemoryType::Readback:
-            allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-            break;
-    }
+    VmaAllocationCreateInfo allocInfo{
+        .flags = (info.memoryType == BufferMemoryType::Upload)
+            ? static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+            : (info.memoryType == BufferMemoryType::Readback)
+                ? static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+                : 0u,
+        .usage = (info.memoryType == BufferMemoryType::DeviceLocal)
+            ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
+            : VMA_MEMORY_USAGE_AUTO
+    };
 
     // 4. Allocate Buffer via VMA
     VkResult res = vmaCreateBuffer(
@@ -185,8 +183,8 @@ std::expected<void, BufferError> Buffer::InitInternal(const BufferCreateInfo& in
     return {};
 }
 
-void Buffer::Upload(const void* data, size_t size, size_t offset) noexcept {
-    if (!data || size == 0 || !m_mappedData) {
+void Buffer::Upload(std::span<const std::byte> data, size_t offset) noexcept {
+    if (data.empty() || !m_mappedData) {
         VPX_LOG_WARN(RHI, "Buffer::Upload called on unmapped or invalid buffer");
         return;
     }
@@ -195,8 +193,8 @@ void Buffer::Upload(const void* data, size_t size, size_t offset) noexcept {
         return;
     }
 
-    size_t copySize = std::min(size, m_size - offset);
-    std::memcpy(static_cast<char*>(m_mappedData) + offset, data, copySize);
+    const size_t copySize = std::min(data.size(), m_size - offset);
+    std::memcpy(static_cast<std::byte*>(m_mappedData) + offset, data.data(), copySize);
 
     // Flush allocation to make CPU writes visible to the GPU (if memory type is not host-coherent)
     VPX_VK_CHECK(vmaFlushAllocation(m_context->GetAllocator(), m_allocation, offset, copySize), "vmaFlushAllocation");

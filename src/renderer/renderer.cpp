@@ -173,6 +173,7 @@ Renderer::Create(const RendererCreateInfo& info) noexcept {
 }
 
 std::expected<void, RendererError> Renderer::InitInternal(const RendererCreateInfo& info) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Renderer::InitInternal", ::vpx::profile_color::k_Renderer);
     m_window = info.window;
     m_jobSystem = info.jobSystem;
 
@@ -292,7 +293,7 @@ std::expected<void, RendererError> Renderer::InitPasses() noexcept {
         .maskMeshShaderPath = shaderDir / "meshlet_mask.mesh.spv",
         .maskFragmentShaderPath = shaderDir / "meshlet_mask.frag.spv",
         .bindlessSetLayout = m_bindlessHeap->GetLayout(),
-        .colorFormat = VisibilityBuffer::Format,
+        .colorFormat = VisibilityBuffer::k_Format,
         .depthFormat = m_swapchain->GetDepthFormat(),
         .debugName = "VisibilityPass"
     });
@@ -386,7 +387,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     const core::InputState& input,
     UiRecordCallback uiCallback
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Renderer::DrawFrame", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("Renderer::DrawFrame", ::vpx::profile_color::k_Renderer);
     UpdateTimings();
 
     if (!m_window || m_window->IsMinimized() ||
@@ -472,7 +473,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         .exposureEV = m_exposureEV,
         .totalTime = m_totalTime
     }, hizDecision);
-    m_frameUniformsBuffer->Upload(&frameUniforms, sizeof(GpuFrameUniforms), frameSlotOffset);
+    m_frameUniformsBuffer->UploadValue(frameUniforms, frameSlotOffset);
 
     // Barrier: GpuFrameUniforms ring slot, HOST_WRITE -> COMPUTE/MESH/FRAGMENT shader storage reads
     rhi::CmdBufferBarrier(
@@ -637,6 +638,7 @@ void Renderer::RecordRenderPasses(
     const FrameHiZDecision& hizDecision,
     UiRecordCallback uiCallback
 ) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Renderer::RecordRenderPasses", ::vpx::profile_color::k_Renderer);
     const auto& swapchainImages = m_swapchain->GetImages();
     VkImage colorImage = swapchainImages[imageIndex].image;
     VkImageView colorView = swapchainImages[imageIndex].view;
@@ -749,6 +751,7 @@ void Renderer::RecordRenderPasses(
 }
 
 void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
+    VPX_PROFILE_ZONE_COLOR("Renderer::HandleResize", ::vpx::profile_color::k_Renderer);
     if (width == 0 || height == 0) return;
 
     if (m_context && m_context->GetDevice() != VK_NULL_HANDLE) {

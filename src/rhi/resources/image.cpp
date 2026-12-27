@@ -71,7 +71,7 @@ Image& Image::operator=(Image&& other) noexcept {
 
 std::expected<std::unique_ptr<Image>, ImageError>
 Image::Create(const ImageCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("Image::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("Image::Create", ::vpx::profile_color::k_Pipeline);
 
     if (!info.context || info.context->GetDevice() == VK_NULL_HANDLE) {
         return std::unexpected(ImageError::InvalidContext);
@@ -111,9 +111,10 @@ std::expected<void, ImageError> Image::InitInternal(const ImageCreateInfo& info)
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
     };
 
-    VmaAllocationCreateInfo allocInfo{};
-    allocInfo.flags = info.dedicatedAllocation ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
-    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    VmaAllocationCreateInfo allocInfo{
+        .flags = info.dedicatedAllocation ? static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT) : 0u,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
+    };
 
     VkResult allocRes = vmaCreateImage(
         m_context->GetAllocator(),

@@ -248,7 +248,7 @@ void MeshletSceneBaker::BakeMaterialsAndTextures(
     bool allowBlockCompression,
     BakedMeshletScene& outScene
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletSceneBaker::BakeMaterialsAndTextures", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("MeshletSceneBaker::BakeMaterialsAndTextures", ::vpx::profile_color::k_Compute);
 
     // Index 0 = permanent default PBR material
     outScene.materials.reserve(gltfModel.materials.size() + 1u);
@@ -308,9 +308,9 @@ void MeshletSceneBaker::BakeMaterialsAndTextures(
             gltfModel,
             srcMat.baseColorTexture >= 0 ? srcMat.baseColorTexture : srcMat.normalTexture
         );
-        if (srcMat.alphaMode == assets::GltfAlphaMode::Mask) dstMat.flags |= MaterialFlags::k_AlphaMask;
-        if (srcMat.doubleSided) dstMat.flags |= MaterialFlags::k_DoubleSided;
-        if (srcMat.unlit) dstMat.flags |= MaterialFlags::k_Unlit;
+        if (srcMat.alphaMode == assets::GltfAlphaMode::Mask) dstMat.flags |= material_flags::k_AlphaMask;
+        if (srcMat.doubleSided) dstMat.flags |= material_flags::k_DoubleSided;
+        if (srcMat.unlit) dstMat.flags |= material_flags::k_Unlit;
 
         registerTex(dstMatIdx, MaterialTextureChannel::BaseColor, srcMat.baseColorTexture, assets::TextureSemantic::ColorSrgb);
         registerTex(dstMatIdx, MaterialTextureChannel::Normal, srcMat.normalTexture, assets::TextureSemantic::NormalMap);
@@ -350,7 +350,7 @@ MeshletSceneBaker::BakeFromFile(
     core::JobSystem* jobSystem,
     bool allowBlockCompression
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletSceneBaker::BakeFromFile", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("MeshletSceneBaker::BakeFromFile", ::vpx::profile_color::k_GpuMesh);
 
     auto gltfRes = assets::GltfLoader::LoadFromFile(gltfPath);
     if (!gltfRes.has_value()) {
@@ -389,11 +389,11 @@ MeshletSceneBaker::BakeFromFile(
             if (matIdx > 0) {
                 const auto& mat = gltfModel.materials[matIdx - 1u];
                 if (mat.alphaMode == assets::GltfAlphaMode::Mask) {
-                    flags |= MeshletFlags::k_AlphaMask;
+                    flags |= meshlet_flags::k_AlphaMask;
                     isMask = true;
                 }
                 if (mat.doubleSided) {
-                    flags |= MeshletFlags::k_DoubleSided;
+                    flags |= meshlet_flags::k_DoubleSided;
                 }
                 hasNormalTex = (mat.normalTexture >= 0);
             }

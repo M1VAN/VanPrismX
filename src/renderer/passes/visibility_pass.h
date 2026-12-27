@@ -64,7 +64,7 @@ struct VisibilityPassCreateInfo {
     std::filesystem::path maskMeshShaderPath = "shaders/meshlet_mask.mesh.spv";
     std::filesystem::path maskFragmentShaderPath = "shaders/meshlet_mask.frag.spv";
     VkDescriptorSetLayout bindlessSetLayout = VK_NULL_HANDLE;
-    VkFormat colorFormat = VisibilityBuffer::Format;
+    VkFormat colorFormat = VisibilityBuffer::k_Format;
     VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
     std::string_view debugName = "VisibilityPass";
 };

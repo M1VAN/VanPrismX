@@ -179,7 +179,7 @@ TEST_F(GpuTest, SlangHiZMath) {
         .debugName = "HiZMath_DepthStaging"
     });
     ASSERT_TRUE(stagingRes.has_value());
-    stagingRes.value()->Upload(depthPixels.data(), depthPixels.size() * sizeof(float));
+    stagingRes.value()->Upload(std::span<const float>(depthPixels));
 
     const std::filesystem::path spvPath = std::filesystem::path(VPX_TEST_SHADER_DIR) / "test_hiz.comp.spv";
     auto pipeRes = vpx::rhi::ComputePipeline::Create(*m_ctx, vpx::rhi::ComputePipelineCreateInfo{

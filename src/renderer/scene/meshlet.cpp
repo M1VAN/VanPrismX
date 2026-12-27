@@ -21,7 +21,7 @@ MeshletData MeshletBuilder::BuildMeshlets(
     core::JobSystem* jobSystem,
     bool logSummary
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("MeshletBuilder::BuildMeshlets", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("MeshletBuilder::BuildMeshlets", ::vpx::profile_color::k_Pipeline);
 
     if (positions.empty() || attributes.size() != positions.size() || indices.empty()) {
         VPX_LOG_WARN(Render, "MeshletBuilder::BuildMeshlets called with empty or mismatched vertex/index buffers");
@@ -42,7 +42,7 @@ MeshletData MeshletBuilder::BuildMeshlets(
         localMeshletTriangles.data(),
         indices.data(),
         indices.size(),
-        reinterpret_cast<const float*>(positions.data()),
+        &positions[0].position[0],
         positions.size(),
         sizeof(VertexPosition),
         maxVertices,
@@ -97,7 +97,7 @@ MeshletData MeshletBuilder::BuildMeshlets(
             &outData.meshletVertices[src.vertex_offset],
             &outData.meshletTriangles[src.triangle_offset],
             src.triangle_count,
-            reinterpret_cast<const float*>(outData.positions.data()),
+            &outData.positions[0].position[0],
             outData.positions.size(),
             sizeof(VertexPosition)
         );

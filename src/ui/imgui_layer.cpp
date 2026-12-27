@@ -1,6 +1,7 @@
 #include "ui/imgui_layer.h"
 
 #include "core/logging.h"
+#include "core/profiler.h"
 #include "core/platform/window.h"
 #include "rhi/vulkan/context.h"
 #include "rhi/vulkan/debug_utils.h"
@@ -147,6 +148,7 @@ ImGuiLayer::Create(const UiCreateInfo& info) noexcept {
 }
 
 std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::InitInternal", ::vpx::profile_color::k_Pipeline);
     m_context = info.context;
     m_viewportsEnabled = info.enableViewports;
 
@@ -236,16 +238,19 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
 }
 
 void ImGuiLayer::BeginFrame() noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::BeginFrame", ::vpx::profile_color::k_Renderer);
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 }
 
 void ImGuiLayer::EndFrame() noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::EndFrame", ::vpx::profile_color::k_Renderer);
     ImGui::Render();
 }
 
 void ImGuiLayer::Render(VkCommandBuffer cmd) noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::Render", ::vpx::profile_color::k_Renderer);
     ImDrawData* drawData = ImGui::GetDrawData();
     if (drawData) {
         ImGui_ImplVulkan_RenderDrawData(drawData, cmd);
@@ -399,6 +404,7 @@ void DrawCameraSection(CameraDiagnosticsInfo& cameraInfo) noexcept {
 } // namespace
 
 void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo) noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::DrawDiagnostics", ::vpx::profile_color::k_Renderer);
     (void)frameTimeMs;
     (void)fps;
 
@@ -419,6 +425,7 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
 }
 
 void ImGuiLayer::Shutdown() noexcept {
+    VPX_PROFILE_ZONE_COLOR("ImGuiLayer::Shutdown", ::vpx::profile_color::k_Renderer);
     if (m_context) {
         VkDevice device = m_context->GetDevice();
         if (device != VK_NULL_HANDLE && m_vulkanInitialized) {

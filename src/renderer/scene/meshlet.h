@@ -16,10 +16,10 @@ namespace vpx::renderer {
 constexpr size_t k_MaxMeshletVertices = 64;
 constexpr size_t k_MaxMeshletTriangles = 126;
 
-namespace MeshletFlags {
+namespace meshlet_flags {
     constexpr uint32_t k_AlphaMask   = 1u << 0;
     constexpr uint32_t k_DoubleSided = 1u << 1;
-} // namespace MeshletFlags
+} // namespace meshlet_flags
 
 // 1. Packed GPU Meshlet Descriptor (16 bytes, 16-byte aligned)
 // packedCountsAndMaterial layout: [materialIndex:16 | triangleCount:8 | vertexCount:8]

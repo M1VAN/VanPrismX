@@ -43,7 +43,7 @@ void ResolvePass::Destroy() noexcept {
 
 std::expected<std::unique_ptr<ResolvePass>, ResolvePassError>
 ResolvePass::Create(const rhi::Context& context, const ResolvePassCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("ResolvePass::Create", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("ResolvePass::Create", ::vpx::profile_color::k_Compute);
 
     auto pass = std::make_unique<ResolvePass>(PrivateToken{});
     auto initRes = pass->InitInternal(context, info);
@@ -149,7 +149,7 @@ void PushResolveDescriptors(
 } // namespace
 
 void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) noexcept {
-    VPX_PROFILE_ZONE_COLOR("ResolvePass::Execute", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("ResolvePass::Execute", ::vpx::profile_color::k_Compute);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Buffer Resolve");
 
     if (!m_pipeline || params.screenExtent.width == 0 || params.screenExtent.height == 0) {

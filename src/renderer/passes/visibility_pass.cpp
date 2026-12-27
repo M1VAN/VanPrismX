@@ -113,7 +113,7 @@ void VisibilityPass::Destroy() noexcept {
 
 std::expected<std::unique_ptr<VisibilityPass>, VisibilityPassError>
 VisibilityPass::Create(const rhi::Context& context, const VisibilityPassCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("VisibilityPass::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("VisibilityPass::Create", ::vpx::profile_color::k_Pipeline);
 
     auto pass = std::make_unique<VisibilityPass>(PrivateToken{});
     auto initRes = pass->InitInternal(context, info);
@@ -190,7 +190,7 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
 
     const bool isPhase2 = (params.phase == VisibilityPassPhase::Phase2Load);
 
-    VPX_PROFILE_ZONE_COLOR("VisibilityPass::Execute", ::vpx::profile_color::GpuMesh);
+    VPX_PROFILE_ZONE_COLOR("VisibilityPass::Execute", ::vpx::profile_color::k_GpuMesh);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Visibility Rasterization");
 
     RecordVisibilityPreBarriers(cmd, params, isPhase2);

@@ -80,7 +80,7 @@ TransferManager& TransferManager::operator=(TransferManager&& other) noexcept {
 
 std::expected<std::unique_ptr<TransferManager>, TransferError>
 TransferManager::Create(const TransferManagerCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("TransferManager::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("TransferManager::Create", ::vpx::profile_color::k_Pipeline);
 
     if (!info.context || info.context->GetDevice() == VK_NULL_HANDLE || info.stagingRingBytes < 2u) {
         return std::unexpected(TransferError::InvalidContext);
@@ -247,7 +247,7 @@ void TransferManager::WaitUntilComplete(uint64_t timelineValue) const noexcept {
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("TransferManager::WaitUntilComplete", ::vpx::profile_color::Sync);
+    VPX_PROFILE_ZONE_COLOR("TransferManager::WaitUntilComplete", ::vpx::profile_color::k_Sync);
     VkSemaphoreWaitInfo waitInfo{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
         .semaphoreCount = 1,
@@ -425,7 +425,7 @@ std::expected<core::RingAllocation, TransferError> TransferManager::AllocateStag
 
 std::expected<TransferReceipt, TransferError>
 TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexcept {
-    VPX_PROFILE_ZONE_COLOR("TransferManager::UploadBuffers", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("TransferManager::UploadBuffers", ::vpx::profile_color::k_Compute);
 
     if (!m_context || !m_stagingBuffer) {
         return std::unexpected(TransferError::InvalidContext);
@@ -442,7 +442,7 @@ TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexce
     CommandBatch* activeBatch = nullptr;
 
     for (const auto& upload : uploads) {
-        if (upload.dstBuffer == VK_NULL_HANDLE || upload.srcData == nullptr || upload.size == 0) {
+        if (upload.dstBuffer == VK_NULL_HANDLE || upload.data.empty()) {
             continue;
         }
         if (std::ranges::find(uniqueDstBuffers, upload.dstBuffer) == uniqueDstBuffers.end()) {
@@ -450,8 +450,8 @@ TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexce
         }
 
         size_t uploaded = 0;
-        while (uploaded < upload.size) {
-            const size_t chunkBytes = std::min(maxChunk, upload.size - uploaded);
+        while (uploaded < upload.data.size()) {
+            const size_t chunkBytes = std::min(maxChunk, upload.data.size() - uploaded);
 
             auto allocRes = AllocateStagingOrFlush(chunkBytes, 16u, activeBatch);
             if (!allocRes.has_value()) {
@@ -467,11 +467,7 @@ TransferManager::UploadBuffers(std::span<const BufferUploadDesc> uploads) noexce
                 activeBatch = batchRes.value();
             }
 
-            m_stagingBuffer->Upload(
-                static_cast<const uint8_t*>(upload.srcData) + uploaded,
-                chunkBytes,
-                alloc.offset
-            );
+            m_stagingBuffer->Upload(upload.data.subspan(uploaded, chunkBytes), alloc.offset);
 
             VkBufferCopy2 region{
                 .sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2,

@@ -87,6 +87,13 @@ public float3 Interpolate3(float3 a, float3 b, float3 c, float3 w) {
 }
 
 // KHR_texture_transform: glTF spec UV' = R(rot) * S(scale) * UV + offset
+public float2 TransformUV(float2 uv, float2 offset, float2 scale, float rotation) {
+    float c = cos(rotation);
+    float s = sin(rotation);
+    float2 scaledUv = uv * scale;
+    return float2(c * scaledUv.x + s * scaledUv.y, -s * scaledUv.x + c * scaledUv.y) + offset;
+}
+
 // Jacobian of UV' w.r.t. screen x/y is R(rot) * S(scale) * dUV
 public void ApplyTextureTransform(
     inout float2 uv,

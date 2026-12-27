@@ -129,7 +129,7 @@ public:
     }
 
 private:
-    std::expected<void, ContextError> InitInternal(const ContextCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, ContextError> InitInternal(const ContextCreateInfo& info) noexcept;
     [[nodiscard]] std::expected<void, ContextError> CreateInstance(const ContextCreateInfo& info) noexcept;
     bool CreateSurface(const core::Window& window) noexcept;
     bool SelectPhysicalDevice() noexcept;

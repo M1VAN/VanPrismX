@@ -70,7 +70,7 @@ void ToneMapPass::Destroy() noexcept {
 
 std::expected<std::unique_ptr<ToneMapPass>, ToneMapPassError>
 ToneMapPass::Create(const rhi::Context& context, const ToneMapPassCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("ToneMapPass::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("ToneMapPass::Create", ::vpx::profile_color::k_Pipeline);
 
     auto pass = std::make_unique<ToneMapPass>(PrivateToken{});
     auto initRes = pass->InitInternal(context, info);
@@ -214,7 +214,7 @@ void ToneMapPass::Execute(VkCommandBuffer cmd, const ToneMapPassParams& params) 
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("ToneMapPass::Execute", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("ToneMapPass::Execute", ::vpx::profile_color::k_Renderer);
     VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Tone Mapping (Mesh Shader)");
 
     // Batch HDR color (GENERAL -> SHADER_READ_ONLY_OPTIMAL) and swapchain image

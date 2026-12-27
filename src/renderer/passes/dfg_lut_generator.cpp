@@ -24,7 +24,7 @@ std::expected<DfgLutAsset, DfgLutError> GenerateDfgLut(
     const std::filesystem::path& shaderPath,
     uint32_t resolution
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("GenerateDfgLut", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("GenerateDfgLut", ::vpx::profile_color::k_Compute);
 
     auto imgRes = rhi::Image::Create({
         .context = &context,

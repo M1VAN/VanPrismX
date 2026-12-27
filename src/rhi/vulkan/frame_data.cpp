@@ -140,7 +140,7 @@ std::expected<void, FrameError> FrameManager::InitInternal(const Context* contex
 }
 
 std::expected<void, FrameError> FrameManager::BeginFrame() noexcept {
-    VPX_PROFILE_ZONE_COLOR("FrameManager::BeginFrame (Timeline Wait)", ::vpx::profile_color::Sync); // Profile timeline wait
+    VPX_PROFILE_ZONE_COLOR("FrameManager::BeginFrame (Timeline Wait)", ::vpx::profile_color::k_Sync); // Profile timeline wait
 
     FrameData& currentFrame = GetCurrentFrame();
 
@@ -181,7 +181,7 @@ std::expected<void, FrameError> FrameManager::BeginFrame() noexcept {
 }
 
 VkResult FrameManager::SubmitFrame(VkQueue graphicsQueue, VkSemaphore renderFinishedSemaphore) noexcept {
-    VPX_PROFILE_ZONE_COLOR("FrameManager::SubmitFrame", ::vpx::profile_color::Present); // Profile queue submit
+    VPX_PROFILE_ZONE_COLOR("FrameManager::SubmitFrame", ::vpx::profile_color::k_Present); // Profile queue submit
 
     FrameData& currentFrame = GetCurrentFrame();
 

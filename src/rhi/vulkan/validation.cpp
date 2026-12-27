@@ -35,7 +35,7 @@ constexpr VkBool32 k_VkFalse = VK_FALSE;
     return false;
 }
 
-[[nodiscard]] bool HasInstanceExtension(const char* extensionName) noexcept {
+[[nodiscard]] bool HasInstanceExtension(std::string_view extensionName) noexcept {
     uint32_t extCount = 0;
     VkResult countRes = vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
     VPX_VK_CHECK(countRes, "vkEnumerateInstanceExtensionProperties (count)");
@@ -49,7 +49,7 @@ constexpr VkBool32 k_VkFalse = VK_FALSE;
         return false;
     }
     for (const auto& ext : availableExts) {
-        if (std::strcmp(ext.extensionName, extensionName) == 0) {
+        if (std::string_view(ext.extensionName) == extensionName) {
             return true;
         }
     }

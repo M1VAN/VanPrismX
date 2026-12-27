@@ -37,7 +37,7 @@ void UiPass::Destroy() noexcept {
 
 std::expected<std::unique_ptr<UiPass>, UiPassError>
 UiPass::Create(const rhi::Context& context, const UiPassCreateInfo& info) noexcept {
-    VPX_PROFILE_ZONE_COLOR("UiPass::Create", ::vpx::profile_color::Pipeline);
+    VPX_PROFILE_ZONE_COLOR("UiPass::Create", ::vpx::profile_color::k_Pipeline);
 
     auto pass = std::make_unique<UiPass>(PrivateToken{});
     pass->m_context = &context;
@@ -55,7 +55,7 @@ void UiPass::Execute(VkCommandBuffer cmd, const UiPassParams& params) noexcept {
         return;
     }
 
-    VPX_PROFILE_ZONE_COLOR("UiPass::Execute", ::vpx::profile_color::Renderer);
+    VPX_PROFILE_ZONE_COLOR("UiPass::Execute", ::vpx::profile_color::k_Renderer);
 
     // Render UI overlay via non-owning callback (if enabled and provided)
     if (params.enabled && params.recordUi.IsValid()) {

@@ -49,7 +49,7 @@ using vpx::test::GpuTestHarness;
     if (!res.has_value()) {
         return nullptr;
     }
-    res.value()->Upload(data, size);
+    res.value()->Upload(std::span<const std::byte>(static_cast<const std::byte*>(data), size));
     return std::move(res.value());
 }
 
@@ -179,7 +179,7 @@ TEST_F(GpuTest, SyntheticVisBufferResolvesFiniteHdrAndWhiteFurnace) {
 
     auto runResolveMode = [&](uint32_t mode) -> std::vector<glm::vec4> {
         frame.debugMode = mode;
-        frameBuf->Upload(&frame, sizeof(frame));
+        frameBuf->UploadValue(frame);
         const bool ok = GpuTestHarness::SubmitAndWait([&](VkCommandBuffer cmd) {
             visPassRes.value()->Execute(cmd, vpx::renderer::VisibilityPassParams{
                 .visibilityBuffer = visBuf,

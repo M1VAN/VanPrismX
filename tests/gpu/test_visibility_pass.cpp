@@ -62,7 +62,7 @@ struct SyntheticTriangleScene {
         if (!res.has_value()) {
             return nullptr;
         }
-        res.value()->Upload(data, size);
+        res.value()->Upload(std::span<const std::byte>(static_cast<const std::byte*>(data), size));
         return std::move(res.value());
     }
 };
@@ -474,7 +474,7 @@ TEST_F(GpuTest, TwoPhaseZeroFalseCulling) {
                 .phase2CandidatesAddr = culler.GetPhase2CandidateIdsAddress(),
                 .hizFlags = hizFlags
             };
-            frameBuf.Upload(&frame, sizeof(frame));
+            frameBuf.UploadValue(frame);
 
             const bool runTwoPhase = enableHiZ && enableTwoPhase && historyValid;
             const vpx::renderer::MeshletPushConstants pc{

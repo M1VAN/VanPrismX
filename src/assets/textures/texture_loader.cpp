@@ -39,7 +39,7 @@ struct KtxTextureDeleter {
 };
 using UniqueKtxTexture2 = std::unique_ptr<ktxTexture2, KtxTextureDeleter>;
 
-std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
+[[nodiscard]] std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     std::span<const uint8_t> bytes,
     TextureSemantic semantic,
     bool allowBlockCompression,
@@ -119,7 +119,7 @@ std::expected<DecodedTexture, TextureLoadError> DecodeKtx2(
     return out;
 }
 
-std::expected<DecodedTexture, TextureLoadError> DecodeStbImage(
+[[nodiscard]] std::expected<DecodedTexture, TextureLoadError> DecodeStbImage(
     std::span<const uint8_t> bytes,
     TextureSemantic semantic,
     std::string_view debugName
@@ -187,7 +187,7 @@ std::string_view TextureLoadErrorToString(TextureLoadError error) noexcept {
 
 std::expected<DecodedTexture, TextureLoadError>
 TextureLoader::LoadFromSource(const TextureSourceDesc& source, bool allowBlockCompression) noexcept {
-    VPX_PROFILE_ZONE_COLOR("TextureLoader::LoadFromSource", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("TextureLoader::LoadFromSource", ::vpx::profile_color::k_Compute);
 
     std::vector<uint8_t> fileBuffer;
     std::span<const uint8_t> bytes = source.encodedBytes;
@@ -243,7 +243,7 @@ TextureLoader::LoadBatchParallel(
     bool allowBlockCompression,
     core::JobSystem* jobSystem
 ) noexcept {
-    VPX_PROFILE_ZONE_COLOR("TextureLoader::LoadBatchParallel", ::vpx::profile_color::Compute);
+    VPX_PROFILE_ZONE_COLOR("TextureLoader::LoadBatchParallel", ::vpx::profile_color::k_Compute);
 
     std::vector<std::expected<DecodedTexture, TextureLoadError>> results(sources.size());
     if (sources.empty()) {

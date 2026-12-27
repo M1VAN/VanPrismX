@@ -50,8 +50,7 @@ TEST_F(GpuTest, BufferBdaAndTransferRoundTrip) {
 
     const vpx::rhi::BufferUploadDesc desc{
         .dstBuffer = dst.GetHandle(),
-        .srcData = source.data(),
-        .size = k_ByteSize,
+        .data = std::as_bytes(std::span(source)),
         .dstOffset = 0u
     };
     auto receiptRes = transfer.UploadBuffers({ &desc, 1u });

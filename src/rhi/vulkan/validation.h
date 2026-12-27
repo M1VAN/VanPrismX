@@ -2,7 +2,6 @@
 
 #include <volk.h>
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <expected>
