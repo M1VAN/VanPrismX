@@ -118,9 +118,13 @@ add_library(vpx_renderer STATIC
     renderer/renderer.cpp
     renderer/scene/meshlet.cpp
     renderer/scene/camera.cpp
+    renderer/scene/async_model_streamer.cpp
+    renderer/scene/hiz_history_state.cpp
+    renderer/scene/meshlet_scene_baker.cpp
     renderer/scene/meshlet_model.cpp
     renderer/scene/meshlet_model_materials.cpp
     renderer/scene/meshlet_culler.cpp
+    renderer/targets/viewport_targets.cpp
     renderer/targets/visibility_buffer.cpp
     renderer/targets/hdr_color_buffer.cpp
     renderer/targets/hiz_pyramid.cpp

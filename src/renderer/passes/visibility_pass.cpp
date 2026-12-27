@@ -3,7 +3,6 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/barriers.h"
-#include "rhi/vulkan/vk_check.h"
 
 #include <array>
 #include <utility>
@@ -133,6 +132,7 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
         VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     // 1. Opaque Direct Mesh Pipeline (no Task Shader stage, back-face culling ON, [earlydepthstencil])
+    const std::string opaqueName = m_debugName + "_Opaque";
     rhi::PipelineCreateInfo opaqueInfo{
         .meshShaderPath = info.meshShaderPath,
         .fragmentShaderPath = info.fragmentShaderPath,
@@ -147,7 +147,8 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
         .depthWrite = true,
         .depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL, // Reverse-Z
         .pushConstantSize = sizeof(MeshletPushConstants),
-        .pushConstantStages = k_PushStages
+        .pushConstantStages = k_PushStages,
+        .debugName = opaqueName
     };
     auto opaqueRes = rhi::Pipeline::Create(context, opaqueInfo);
     if (!opaqueRes.has_value()) {
@@ -159,11 +160,13 @@ VisibilityPass::InitInternal(const rhi::Context& context, const VisibilityPassCr
 
     // 2. Alpha-Mask Pipeline (VK_CULL_MODE_NONE for double-sided foliage, UV + bindless alpha discard)
     if (!info.maskMeshShaderPath.empty() && !info.maskFragmentShaderPath.empty()) {
+        const std::string maskName = m_debugName + "_AlphaMask";
         rhi::PipelineCreateInfo maskInfo = opaqueInfo;
         maskInfo.meshShaderPath = info.maskMeshShaderPath;
         maskInfo.fragmentShaderPath = info.maskFragmentShaderPath;
         maskInfo.descriptorSetLayout = info.bindlessSetLayout;
         maskInfo.cullMode = VK_CULL_MODE_NONE;
+        maskInfo.debugName = maskName;
 
         auto maskRes = rhi::Pipeline::Create(context, maskInfo);
         if (!maskRes.has_value()) {
@@ -244,59 +247,33 @@ void VisibilityPass::Execute(VkCommandBuffer cmd, const VisibilityPassParams& pa
     constexpr VkShaderStageFlags k_PushStages =
         VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-    // 1. Opaque Direct Mesh Pass
-    if (params.opaqueMeshletCount > 0u) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_opaquePipeline->GetHandle());
-
-        MeshletPushConstants opaquePC = params.pushConstants;
-        opaquePC.isPhase2 = isPhase2 ? 1u : 0u;
-        opaquePC.counterSlot = isPhase2 ? 3u : 0u;
-        opaquePC.isMaskPass = 0u;
-        vkCmdPushConstants(
-            cmd, m_opaquePipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &opaquePC
-        );
-
-        vkCmdDrawMeshTasksIndirectEXT(
-            cmd,
-            params.indirectBuffer,
-            params.opaqueIndirectOffset,
-            1u,
-            params.stride
-        );
-    }
-
-    // 2. Alpha-Mask Direct Mesh Pass
-    if (params.maskMeshletCount > 0u && m_maskPipeline) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_maskPipeline->GetHandle());
-
-        if (params.bindlessDescriptorSet != VK_NULL_HANDLE) {
+    auto recordSubpass = [&](
+        const rhi::Pipeline& pipeline,
+        VkDescriptorSet bindlessSet,
+        uint32_t counterSlot,
+        bool isMaskPass,
+        VkDeviceSize indirectOffset
+    ) noexcept {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.GetHandle());
+        if (bindlessSet != VK_NULL_HANDLE) {
             vkCmdBindDescriptorSets(
-                cmd,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                m_maskPipeline->GetLayout(),
-                0,
-                1,
-                &params.bindlessDescriptorSet,
-                0,
-                nullptr
+                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.GetLayout(), 0u, 1u, &bindlessSet, 0u, nullptr
             );
         }
 
-        MeshletPushConstants maskPC = params.pushConstants;
-        maskPC.isPhase2 = isPhase2 ? 1u : 0u;
-        maskPC.counterSlot = isPhase2 ? 4u : 1u;
-        maskPC.isMaskPass = 1u;
-        vkCmdPushConstants(
-            cmd, m_maskPipeline->GetLayout(), k_PushStages, 0, sizeof(MeshletPushConstants), &maskPC
-        );
+        MeshletPushConstants pc = params.pushConstants;
+        pc.isPhase2 = isPhase2 ? 1u : 0u;
+        pc.counterSlot = counterSlot;
+        pc.isMaskPass = isMaskPass ? 1u : 0u;
+        vkCmdPushConstants(cmd, pipeline.GetLayout(), k_PushStages, 0u, sizeof(MeshletPushConstants), &pc);
+        vkCmdDrawMeshTasksIndirectEXT(cmd, params.indirectBuffer, indirectOffset, 1u, params.stride);
+    };
 
-        vkCmdDrawMeshTasksIndirectEXT(
-            cmd,
-            params.indirectBuffer,
-            params.maskIndirectOffset,
-            1u,
-            params.stride
-        );
+    if (params.opaqueMeshletCount > 0u) {
+        recordSubpass(*m_opaquePipeline, VK_NULL_HANDLE, isPhase2 ? 3u : 0u, false, params.opaqueIndirectOffset);
+    }
+    if (params.maskMeshletCount > 0u && m_maskPipeline) {
+        recordSubpass(*m_maskPipeline, params.bindlessDescriptorSet, isPhase2 ? 4u : 1u, true, params.maskIndirectOffset);
     }
 
     vkCmdEndRendering(cmd);

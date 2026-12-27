@@ -3,6 +3,7 @@
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "renderer/scene/camera.h"
+#include "rhi/vulkan/barriers.h"
 #include "rhi/vulkan/frame_data.h"
 #include "rhi/vulkan/vk_check.h"
 
@@ -14,34 +15,6 @@
 #include <utility>
 
 namespace vpx::renderer {
-
-namespace {
-
-[[nodiscard]] VkBufferMemoryBarrier2 MakeBufferBarrier(
-    VkBuffer buffer,
-    VkPipelineStageFlags2 srcStage,
-    VkAccessFlags2 srcAccess,
-    VkPipelineStageFlags2 dstStage,
-    VkAccessFlags2 dstAccess,
-    VkDeviceSize offset = 0u,
-    VkDeviceSize size = VK_WHOLE_SIZE
-) noexcept {
-    return VkBufferMemoryBarrier2{
-        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-        .pNext = nullptr,
-        .srcStageMask = srcStage,
-        .srcAccessMask = srcAccess,
-        .dstStageMask = dstStage,
-        .dstAccessMask = dstAccess,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .buffer = buffer,
-        .offset = offset,
-        .size = size
-    };
-}
-
-} // namespace
 
 std::string_view MeshletCullerErrorToString(MeshletCullerError error) noexcept {
     switch (error) {
@@ -365,6 +338,55 @@ uint32_t MeshletCuller::UpdateCullingParams(uint32_t frameIndex, const Camera& c
     return cullingFlags;
 }
 
+void MeshletCuller::RecordFinalizeDispatch(VkCommandBuffer cmd, bool isPhase2) const noexcept {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_finalizePipeline->GetHandle());
+    const CullFinalizePushConstants finPC{
+        .cullCountersAddr = m_cullCountersBuffer->GetDeviceAddress(),
+        .indirectCmdAddr = m_indirectBuffer->GetDeviceAddress(),
+        .phase2DispatchIndirectAddr = m_phase2DispatchIndirectBuffer->GetDeviceAddress(),
+        .isPhase2 = isPhase2 ? 1u : 0u
+    };
+    vkCmdPushConstants(
+        cmd, m_finalizePipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(finPC), &finPC
+    );
+    vkCmdDispatch(cmd, 1u, 1u, 1u);
+}
+
+void MeshletCuller::RecordPostFinalizeBarriers(VkCommandBuffer cmd) const noexcept {
+    // Compute writes -> DrawIndirect (indirectBuffer) & Direct Mesh Shaders (visibleIds, cullCounters)
+    const std::array<VkBufferMemoryBarrier2, 4> barriers = {{
+        rhi::MakeBufferBarrier(
+            m_indirectBuffer->GetHandle(),
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
+        ),
+        rhi::MakeBufferBarrier(
+            m_visibleOpaqueIdsBuffer->GetHandle(),
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        ),
+        rhi::MakeBufferBarrier(
+            m_visibleMaskIdsBuffer->GetHandle(),
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        ),
+        rhi::MakeBufferBarrier(
+            m_cullCountersBuffer->GetHandle(),
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        )
+    }};
+    rhi::CmdBufferBarriers(cmd, barriers);
+}
+
 void MeshletCuller::RecordPhase1Cull(
     VkCommandBuffer cmd,
     uint32_t frameIndex,
@@ -382,20 +404,15 @@ void MeshletCuller::RecordPhase1Cull(
     VPX_GPU_PROFILE_ZONE(gpuProfileCtx, cmd, "Phase 1 Compute Cull");
 
     // Pre-fill execution barrier (B0): wait for prior frame's mesh/compute reads of single-buffered
-    // cullCounters before vkCmdFillBuffer zeroes it in TRANSFER_BIT.
-    const VkBufferMemoryBarrier2 preFillBarrier = MakeBufferBarrier(
+    // cullCounters before vkCmdFillBuffer zeroes it in CLEAR_BIT.
+    rhi::CmdBufferBarrier(
+        cmd,
         m_cullCountersBuffer->GetHandle(),
         VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_NONE,
         VK_PIPELINE_STAGE_2_CLEAR_BIT,
         VK_ACCESS_2_TRANSFER_WRITE_BIT
     );
-    const VkDependencyInfo preFillDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = 1u,
-        .pBufferMemoryBarriers = &preFillBarrier
-    };
-    vkCmdPipelineBarrier2(cmd, &preFillDep);
 
     vkCmdFillBuffer(cmd, m_cullCountersBuffer->GetHandle(), 0u, sizeof(GpuCullCounters), 0u);
     vkCmdFillBuffer(
@@ -410,14 +427,14 @@ void MeshletCuller::RecordPhase1Cull(
     // - Clear writes (cullCounters, cullingOutput) & host upload (cullingParams) -> Compute read/write
     // - Prior frame's mesh/indirect/compute reads of single-buffered ID & indirect buffers -> Compute write
     const std::array<VkBufferMemoryBarrier2, 8> b1Barriers = {{
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullCountersBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_CLEAR_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullingOutputBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_CLEAR_BIT,
             VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -426,7 +443,7 @@ void MeshletCuller::RecordPhase1Cull(
             static_cast<VkDeviceSize>(frameIndex) * k_SlotAlignment,
             sizeof(GpuCullingOutputs)
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullingParamsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_HOST_BIT,
             VK_ACCESS_2_HOST_WRITE_BIT,
@@ -435,35 +452,35 @@ void MeshletCuller::RecordPhase1Cull(
             static_cast<VkDeviceSize>(frameIndex) * sizeof(GpuCullingParams),
             sizeof(GpuCullingParams)
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_visibleOpaqueIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
             VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_visibleMaskIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
             VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_phase2CandidateIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_indirectBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
             VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_phase2DispatchIndirectBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -471,12 +488,7 @@ void MeshletCuller::RecordPhase1Cull(
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         )
     }};
-    const VkDependencyInfo b1Dep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(b1Barriers.size()),
-        .pBufferMemoryBarriers = b1Barriers.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &b1Dep);
+    rhi::CmdBufferBarriers(cmd, b1Barriers);
 
     // 1. Phase 1 Compute Cull Dispatch
     if (totalMeshlets > 0u) {
@@ -499,71 +511,21 @@ void MeshletCuller::RecordPhase1Cull(
         vkCmdDispatch(cmd, (totalMeshlets + 63u) / 64u, 1u, 1u);
 
         // Barrier B1f: Phase 1 atomic counter writes -> Finalize 1 read
-        const VkBufferMemoryBarrier2 b1fBarrier = MakeBufferBarrier(
+        rhi::CmdBufferBarrier(
+            cmd,
             m_cullCountersBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT
         );
-        const VkDependencyInfo b1fDep{
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .bufferMemoryBarrierCount = 1u,
-            .pBufferMemoryBarriers = &b1fBarrier
-        };
-        vkCmdPipelineBarrier2(cmd, &b1fDep);
     }
 
     // 2. Finalize 1 (1-thread): builds 2D indirect draw commands (Slots 0/1) & Phase 2 dispatch cmd
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_finalizePipeline->GetHandle());
-    const CullFinalizePushConstants finPC{
-        .cullCountersAddr = m_cullCountersBuffer->GetDeviceAddress(),
-        .indirectCmdAddr = m_indirectBuffer->GetDeviceAddress(),
-        .phase2DispatchIndirectAddr = m_phase2DispatchIndirectBuffer->GetDeviceAddress(),
-        .isPhase2 = 0u
-    };
-    vkCmdPushConstants(
-        cmd, m_finalizePipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(finPC), &finPC
-    );
-    vkCmdDispatch(cmd, 1u, 1u, 1u);
+    RecordFinalizeDispatch(cmd, /*isPhase2=*/false);
 
-    // Barrier B2: Compute writes -> DrawIndirect (indirectBuffer) & Direct Mesh Shaders (visibleIds, cullCounters)
-    const std::array<VkBufferMemoryBarrier2, 4> b2Barriers = {{
-        MakeBufferBarrier(
-            m_indirectBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
-            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_visibleOpaqueIdsBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_visibleMaskIdsBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_cullCountersBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        )
-    }};
-    const VkDependencyInfo b2Dep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(b2Barriers.size()),
-        .pBufferMemoryBarriers = b2Barriers.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &b2Dep);
+    // Barrier B2
+    RecordPostFinalizeBarriers(cmd);
 }
 
 void MeshletCuller::RecordPhase2Cull(
@@ -586,28 +548,28 @@ void MeshletCuller::RecordPhase2Cull(
     // - Phase 1 Cull writes -> Phase 2 Cull reads/atomics (phase2Candidates, cullCounters, cullingOutput)
     // - Phase 1 Direct Mesh Shader reads -> Phase 2 Compute writes (cullCounters, visibleOpaqueIds, visibleMaskIds)
     const std::array<VkBufferMemoryBarrier2, 6> b4bBarriers = {{
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_phase2DispatchIndirectBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
             VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_phase2CandidateIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullCountersBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullingOutputBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -616,14 +578,14 @@ void MeshletCuller::RecordPhase2Cull(
             static_cast<VkDeviceSize>(frameIndex) * k_SlotAlignment,
             sizeof(GpuCullingOutputs)
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_visibleOpaqueIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
             VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_visibleMaskIdsBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
             VK_ACCESS_2_NONE,
@@ -631,12 +593,7 @@ void MeshletCuller::RecordPhase2Cull(
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         )
     }};
-    const VkDependencyInfo b4bDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(b4bBarriers.size()),
-        .pBufferMemoryBarriers = b4bBarriers.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &b4bDep);
+    rhi::CmdBufferBarriers(cmd, b4bBarriers);
 
     // 1. Phase 2 Compute Cull (GPU-driven indirect dispatch over phase2CandidateCount)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline->GetHandle());
@@ -658,14 +615,14 @@ void MeshletCuller::RecordPhase2Cull(
 
     // Barrier B4f: Phase 2 counter writes -> Finalize 2 read; Phase 1 DrawIndirect read -> Finalize 2 write
     const std::array<VkBufferMemoryBarrier2, 2> b4fBarriers = {{
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_cullCountersBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_READ_BIT
         ),
-        MakeBufferBarrier(
+        rhi::MakeBufferBarrier(
             m_indirectBuffer->GetHandle(),
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
             VK_ACCESS_2_NONE,
@@ -673,63 +630,13 @@ void MeshletCuller::RecordPhase2Cull(
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
         )
     }};
-    const VkDependencyInfo b4fDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(b4fBarriers.size()),
-        .pBufferMemoryBarriers = b4fBarriers.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &b4fDep);
+    rhi::CmdBufferBarriers(cmd, b4fBarriers);
 
     // 2. Finalize 2 (1-thread): builds 2D indirect draw commands (Slots 2/3)
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_finalizePipeline->GetHandle());
-    const CullFinalizePushConstants finPC{
-        .cullCountersAddr = m_cullCountersBuffer->GetDeviceAddress(),
-        .indirectCmdAddr = m_indirectBuffer->GetDeviceAddress(),
-        .phase2DispatchIndirectAddr = m_phase2DispatchIndirectBuffer->GetDeviceAddress(),
-        .isPhase2 = 1u
-    };
-    vkCmdPushConstants(
-        cmd, m_finalizePipeline->GetLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(finPC), &finPC
-    );
-    vkCmdDispatch(cmd, 1u, 1u, 1u);
+    RecordFinalizeDispatch(cmd, /*isPhase2=*/true);
 
-    // Barrier B5c: Phase 2 Compute writes -> DrawIndirect & Direct Mesh Shaders
-    const std::array<VkBufferMemoryBarrier2, 4> b5cBarriers = {{
-        MakeBufferBarrier(
-            m_indirectBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
-            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_visibleOpaqueIdsBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_visibleMaskIdsBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        ),
-        MakeBufferBarrier(
-            m_cullCountersBuffer->GetHandle(),
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        )
-    }};
-    const VkDependencyInfo b5cDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(b5cBarriers.size()),
-        .pBufferMemoryBarriers = b5cBarriers.data()
-    };
-    vkCmdPipelineBarrier2(cmd, &b5cDep);
+    // Barrier B5c
+    RecordPostFinalizeBarriers(cmd);
 }
 
 void MeshletCuller::RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex) const noexcept {
@@ -740,7 +647,8 @@ void MeshletCuller::RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex
     const VkDeviceSize slotOffset = static_cast<VkDeviceSize>(frameIndex) * k_SlotAlignment;
 
     // 1. Wait for Compute Culler InterlockedAdd to finish before DMA copy
-    const VkBufferMemoryBarrier2 preCopyBarrier = MakeBufferBarrier(
+    rhi::CmdBufferBarrier(
+        cmd,
         m_cullingOutputBuffer->GetHandle(),
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -749,12 +657,6 @@ void MeshletCuller::RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex
         slotOffset,
         sizeof(GpuCullingOutputs)
     );
-    const VkDependencyInfo preCopyDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = 1u,
-        .pBufferMemoryBarriers = &preCopyBarrier
-    };
-    vkCmdPipelineBarrier2(cmd, &preCopyDep);
 
     // 2. Copy GpuCullingOutputs from DeviceLocal VRAM to Host-Cached Readback RAM
     const VkBufferCopy2 copyRegion{
@@ -775,7 +677,8 @@ void MeshletCuller::RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex
     vkCmdCopyBuffer2(cmd, &copyInfo);
 
     // 3. Make DMA copy visible to Host CPU readback once frame timeline semaphore signals
-    const VkBufferMemoryBarrier2 postCopyBarrier = MakeBufferBarrier(
+    rhi::CmdBufferBarrier(
+        cmd,
         m_cullingReadbackBuffer->GetHandle(),
         VK_PIPELINE_STAGE_2_COPY_BIT,
         VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -784,12 +687,6 @@ void MeshletCuller::RecordTelemetryCopy(VkCommandBuffer cmd, uint32_t frameIndex
         slotOffset,
         sizeof(GpuCullingOutputs)
     );
-    const VkDependencyInfo postCopyDep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = 1u,
-        .pBufferMemoryBarriers = &postCopyBarrier
-    };
-    vkCmdPipelineBarrier2(cmd, &postCopyDep);
 }
 
 } // End of namespace vpx::renderer

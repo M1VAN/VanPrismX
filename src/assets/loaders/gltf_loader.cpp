@@ -10,10 +10,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/quaternion.hpp>
 
-#include <algorithm>
-#include <cmath>
 #include <cstring>
-#include <limits>
 #include <variant>
 
 namespace vpx::assets {
@@ -102,6 +99,215 @@ void ExtractImageSource(
     }, srcImg.data);
 }
 
+void ExtractSamplersAndTextures(const fastgltf::Asset& asset, GltfModel& outModel) noexcept {
+    outModel.samplers.reserve(asset.samplers.size());
+    for (const auto& s : asset.samplers) {
+        GltfSampler dst;
+        dst.wrapS = ToWrapMode(s.wrapS);
+        dst.wrapT = ToWrapMode(s.wrapT);
+        dst.nearestFilter = (s.magFilter.has_value() && *s.magFilter == fastgltf::Filter::Nearest) ||
+                            (s.minFilter.has_value() && *s.minFilter == fastgltf::Filter::Nearest);
+        outModel.samplers.push_back(dst);
+    }
+
+    outModel.images.resize(asset.images.size());
+    for (size_t i = 0; i < asset.images.size(); ++i) {
+        ExtractImageSource(asset, asset.images[i], outModel.baseDirectory, i, outModel.images[i]);
+    }
+
+    outModel.textures.reserve(asset.textures.size());
+    for (const auto& t : asset.textures) {
+        GltfTexture dst;
+        if (t.basisuImageIndex.has_value()) {
+            dst.imageIndex = static_cast<int32_t>(*t.basisuImageIndex);
+        } else if (t.imageIndex.has_value()) {
+            dst.imageIndex = static_cast<int32_t>(*t.imageIndex);
+        }
+        if (t.samplerIndex.has_value()) {
+            dst.samplerIndex = static_cast<int32_t>(*t.samplerIndex);
+        }
+        outModel.textures.push_back(dst);
+    }
+}
+
+void ExtractMaterials(const fastgltf::Asset& asset, GltfModel& outModel) noexcept {
+    outModel.materials.reserve(asset.materials.size());
+    for (const auto& srcMat : asset.materials) {
+        GltfMaterial dst;
+        dst.name = srcMat.name;
+        dst.baseColorFactor = glm::vec4(
+            srcMat.pbrData.baseColorFactor[0],
+            srcMat.pbrData.baseColorFactor[1],
+            srcMat.pbrData.baseColorFactor[2],
+            srcMat.pbrData.baseColorFactor[3]
+        );
+        dst.metallicFactor = srcMat.pbrData.metallicFactor;
+        dst.roughnessFactor = srcMat.pbrData.roughnessFactor;
+        dst.emissiveFactor = glm::vec3(
+            srcMat.emissiveFactor[0],
+            srcMat.emissiveFactor[1],
+            srcMat.emissiveFactor[2]
+        ) * srcMat.emissiveStrength;
+        dst.alphaCutoff = srcMat.alphaCutoff;
+        dst.ior = srcMat.ior;
+        dst.doubleSided = srcMat.doubleSided;
+        dst.unlit = srcMat.unlit;
+
+        switch (srcMat.alphaMode) {
+            case fastgltf::AlphaMode::Mask:  dst.alphaMode = GltfAlphaMode::Mask; break;
+            case fastgltf::AlphaMode::Blend: dst.alphaMode = GltfAlphaMode::Blend; break;
+            case fastgltf::AlphaMode::Opaque:
+            default:                         dst.alphaMode = GltfAlphaMode::Opaque; break;
+        }
+
+        if (srcMat.pbrData.baseColorTexture.has_value()) {
+            dst.baseColorTexture = static_cast<int32_t>(srcMat.pbrData.baseColorTexture->textureIndex);
+            CopyTextureTransform(*srcMat.pbrData.baseColorTexture, dst);
+        }
+        if (srcMat.pbrData.metallicRoughnessTexture.has_value()) {
+            dst.metallicRoughnessTexture = static_cast<int32_t>(srcMat.pbrData.metallicRoughnessTexture->textureIndex);
+            if (!srcMat.pbrData.baseColorTexture.has_value()) {
+                CopyTextureTransform(*srcMat.pbrData.metallicRoughnessTexture, dst);
+            }
+        }
+        if (srcMat.normalTexture.has_value()) {
+            dst.normalTexture = static_cast<int32_t>(srcMat.normalTexture->textureIndex);
+            dst.normalScale = srcMat.normalTexture->scale;
+        }
+        if (srcMat.occlusionTexture.has_value()) {
+            dst.occlusionTexture = static_cast<int32_t>(srcMat.occlusionTexture->textureIndex);
+            dst.occlusionStrength = srcMat.occlusionTexture->strength;
+        }
+        if (srcMat.emissiveTexture.has_value()) {
+            dst.emissiveTexture = static_cast<int32_t>(srcMat.emissiveTexture->textureIndex);
+        }
+
+        outModel.materials.push_back(std::move(dst));
+    }
+}
+
+void ExtractMeshes(const fastgltf::Asset& asset, GltfModel& outModel) noexcept {
+    outModel.meshes.reserve(asset.meshes.size());
+    for (const auto& srcMesh : asset.meshes) {
+        GltfMesh dstMesh;
+        dstMesh.name = srcMesh.name;
+
+        for (const auto& srcPrim : srcMesh.primitives) {
+            GltfPrimitive dstPrim;
+            dstPrim.materialIndex = srcPrim.materialIndex.has_value()
+                ? static_cast<int32_t>(*srcPrim.materialIndex)
+                : -1;
+
+            auto posIt = srcPrim.findAttribute("POSITION");
+            if (posIt == srcPrim.attributes.end()) {
+                VPX_LOG_WARN(Render, "Primitive in mesh '{}' missing POSITION attribute, skipping", srcMesh.name);
+                continue;
+            }
+
+            const auto& posAccessor = asset.accessors[posIt->accessorIndex];
+            dstPrim.vertices.resize(posAccessor.count);
+
+            fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(asset, posAccessor, [&](const auto& pos, size_t idx) {
+                dstPrim.vertices[idx].position[0] = pos.x();
+                dstPrim.vertices[idx].position[1] = pos.y();
+                dstPrim.vertices[idx].position[2] = pos.z();
+            });
+
+            if (auto normIt = srcPrim.findAttribute("NORMAL"); normIt != srcPrim.attributes.end()) {
+                const auto& normAccessor = asset.accessors[normIt->accessorIndex];
+                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(asset, normAccessor, [&](const auto& norm, size_t idx) {
+                    dstPrim.vertices[idx].normal[0] = norm.x();
+                    dstPrim.vertices[idx].normal[1] = norm.y();
+                    dstPrim.vertices[idx].normal[2] = norm.z();
+                });
+            }
+
+            if (auto uvIt = srcPrim.findAttribute("TEXCOORD_0"); uvIt != srcPrim.attributes.end()) {
+                const auto& uvAccessor = asset.accessors[uvIt->accessorIndex];
+                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(asset, uvAccessor, [&](const auto& uv, size_t idx) {
+                    dstPrim.vertices[idx].uv[0] = uv.x();
+                    dstPrim.vertices[idx].uv[1] = uv.y();
+                });
+            }
+
+            if (auto tanIt = srcPrim.findAttribute("TANGENT"); tanIt != srcPrim.attributes.end()) {
+                const auto& tanAccessor = asset.accessors[tanIt->accessorIndex];
+                dstPrim.hasTangents = true;
+                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec4>(asset, tanAccessor, [&](const auto& tan, size_t idx) {
+                    dstPrim.vertices[idx].tangent[0] = tan.x();
+                    dstPrim.vertices[idx].tangent[1] = tan.y();
+                    dstPrim.vertices[idx].tangent[2] = tan.z();
+                    dstPrim.vertices[idx].tangent[3] = (tan.w() < 0.0f) ? -1.0f : 1.0f;
+                });
+            }
+
+            if (srcPrim.indicesAccessor.has_value()) {
+                const auto& idxAccessor = asset.accessors[*srcPrim.indicesAccessor];
+                dstPrim.indices.resize(idxAccessor.count);
+                fastgltf::copyFromAccessor<uint32_t>(asset, idxAccessor, dstPrim.indices.data());
+            }
+
+            dstMesh.primitives.push_back(std::move(dstPrim));
+        }
+
+        outModel.meshes.push_back(std::move(dstMesh));
+    }
+}
+
+void ExtractSceneGraph(const fastgltf::Asset& asset, GltfModel& outModel) noexcept {
+    outModel.nodes.resize(asset.nodes.size());
+    for (size_t i = 0; i < asset.nodes.size(); ++i) {
+        const auto& srcNode = asset.nodes[i];
+        auto& dstNode = outModel.nodes[i];
+        dstNode.name = srcNode.name;
+        dstNode.meshIndex = srcNode.meshIndex.has_value() ? static_cast<int32_t>(*srcNode.meshIndex) : -1;
+
+        glm::mat4 localMat{ 1.0f };
+        if (auto* trs = std::get_if<fastgltf::TRS>(&srcNode.transform)) {
+            glm::vec3 t(trs->translation[0], trs->translation[1], trs->translation[2]);
+            glm::quat r(trs->rotation[3], trs->rotation[0], trs->rotation[1], trs->rotation[2]);
+            glm::vec3 s(trs->scale[0], trs->scale[1], trs->scale[2]);
+            localMat = glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
+        } else if (auto* mat = std::get_if<fastgltf::math::fmat4x4>(&srcNode.transform)) {
+            localMat = glm::make_mat4(mat->data());
+        }
+        dstNode.localTransform = localMat;
+
+        for (size_t childIdx : srcNode.children) {
+            dstNode.children.push_back(static_cast<int32_t>(childIdx));
+        }
+    }
+
+    auto computeWorld = [&](auto self, int32_t nodeIdx, const glm::mat4& parentWorld) -> void {
+        auto& node = outModel.nodes[nodeIdx];
+        node.worldTransform = parentWorld * node.localTransform;
+        for (int32_t childIdx : node.children) {
+            self(self, childIdx, node.worldTransform);
+        }
+    };
+
+    if (!asset.scenes.empty()) {
+        const size_t sceneIdx = asset.defaultScene.value_or(0);
+        if (sceneIdx < asset.scenes.size()) {
+            for (size_t rootIdx : asset.scenes[sceneIdx].nodeIndices) {
+                outModel.rootNodes.push_back(static_cast<int32_t>(rootIdx));
+            }
+        }
+    } else {
+        std::vector<bool> hasParent(asset.nodes.size(), false);
+        for (const auto& n : asset.nodes) {
+            for (auto c : n.children) hasParent[c] = true;
+        }
+        for (size_t i = 0; i < hasParent.size(); ++i) {
+            if (!hasParent[i]) outModel.rootNodes.push_back(static_cast<int32_t>(i));
+        }
+    }
+
+    for (int32_t rootIdx : outModel.rootNodes) {
+        computeWorld(computeWorld, rootIdx, glm::mat4(1.0f));
+    }
+}
+
 } // namespace
 
 std::string_view GltfErrorToString(GltfError error) noexcept {
@@ -159,212 +365,10 @@ std::expected<GltfModel, GltfError> GltfLoader::LoadFromFile(const std::filesyst
     outModel.name = path.stem().string();
     outModel.baseDirectory = path.parent_path();
 
-    // 3. Extract Samplers, Images (raw sources), Textures, and Materials
-    outModel.samplers.reserve(asset.samplers.size());
-    for (const auto& s : asset.samplers) {
-        GltfSampler dst;
-        dst.wrapS = ToWrapMode(s.wrapS);
-        dst.wrapT = ToWrapMode(s.wrapT);
-        dst.nearestFilter = (s.magFilter.has_value() && *s.magFilter == fastgltf::Filter::Nearest) ||
-                            (s.minFilter.has_value() && *s.minFilter == fastgltf::Filter::Nearest);
-        outModel.samplers.push_back(dst);
-    }
-
-    outModel.images.resize(asset.images.size());
-    for (size_t i = 0; i < asset.images.size(); ++i) {
-        ExtractImageSource(asset, asset.images[i], outModel.baseDirectory, i, outModel.images[i]);
-    }
-
-    outModel.textures.reserve(asset.textures.size());
-    for (const auto& t : asset.textures) {
-        GltfTexture dst;
-        if (t.basisuImageIndex.has_value()) {
-            dst.imageIndex = static_cast<int32_t>(*t.basisuImageIndex);
-        } else if (t.imageIndex.has_value()) {
-            dst.imageIndex = static_cast<int32_t>(*t.imageIndex);
-        }
-        if (t.samplerIndex.has_value()) {
-            dst.samplerIndex = static_cast<int32_t>(*t.samplerIndex);
-        }
-        outModel.textures.push_back(dst);
-    }
-
-    outModel.materials.reserve(asset.materials.size());
-    for (const auto& srcMat : asset.materials) {
-        GltfMaterial dst;
-        dst.name = srcMat.name;
-        dst.baseColorFactor = glm::vec4(
-            srcMat.pbrData.baseColorFactor[0],
-            srcMat.pbrData.baseColorFactor[1],
-            srcMat.pbrData.baseColorFactor[2],
-            srcMat.pbrData.baseColorFactor[3]
-        );
-        dst.metallicFactor = srcMat.pbrData.metallicFactor;
-        dst.roughnessFactor = srcMat.pbrData.roughnessFactor;
-        dst.emissiveFactor = glm::vec3(
-            srcMat.emissiveFactor[0],
-            srcMat.emissiveFactor[1],
-            srcMat.emissiveFactor[2]
-        ) * srcMat.emissiveStrength;
-        dst.alphaCutoff = srcMat.alphaCutoff;
-        dst.ior = srcMat.ior;
-        dst.doubleSided = srcMat.doubleSided;
-        dst.unlit = srcMat.unlit;
-
-        switch (srcMat.alphaMode) {
-            case fastgltf::AlphaMode::Mask:  dst.alphaMode = GltfAlphaMode::Mask; break;
-            case fastgltf::AlphaMode::Blend: dst.alphaMode = GltfAlphaMode::Blend; break;
-            case fastgltf::AlphaMode::Opaque:
-            default:                         dst.alphaMode = GltfAlphaMode::Opaque; break;
-        }
-
-        if (srcMat.pbrData.baseColorTexture.has_value()) {
-            dst.baseColorTexture = static_cast<int32_t>(srcMat.pbrData.baseColorTexture->textureIndex);
-            CopyTextureTransform(*srcMat.pbrData.baseColorTexture, dst);
-        }
-        if (srcMat.pbrData.metallicRoughnessTexture.has_value()) {
-            dst.metallicRoughnessTexture = static_cast<int32_t>(srcMat.pbrData.metallicRoughnessTexture->textureIndex);
-            if (!srcMat.pbrData.baseColorTexture.has_value()) {
-                CopyTextureTransform(*srcMat.pbrData.metallicRoughnessTexture, dst);
-            }
-        }
-        if (srcMat.normalTexture.has_value()) {
-            dst.normalTexture = static_cast<int32_t>(srcMat.normalTexture->textureIndex);
-            dst.normalScale = srcMat.normalTexture->scale;
-        }
-        if (srcMat.occlusionTexture.has_value()) {
-            dst.occlusionTexture = static_cast<int32_t>(srcMat.occlusionTexture->textureIndex);
-            dst.occlusionStrength = srcMat.occlusionTexture->strength;
-        }
-        if (srcMat.emissiveTexture.has_value()) {
-            dst.emissiveTexture = static_cast<int32_t>(srcMat.emissiveTexture->textureIndex);
-        }
-
-        outModel.materials.push_back(std::move(dst));
-    }
-
-    // 4. Extract Meshes & Primitives into intermediate GltfVertex
-    outModel.meshes.reserve(asset.meshes.size());
-    for (const auto& srcMesh : asset.meshes) {
-        GltfMesh dstMesh;
-        dstMesh.name = srcMesh.name;
-
-        for (const auto& srcPrim : srcMesh.primitives) {
-            GltfPrimitive dstPrim;
-            dstPrim.materialIndex = srcPrim.materialIndex.has_value()
-                                  ? static_cast<int32_t>(*srcPrim.materialIndex)
-                                  : -1;
-
-            auto posIt = srcPrim.findAttribute("POSITION");
-            if (posIt == srcPrim.attributes.end()) {
-                VPX_LOG_WARN(Render, "Primitive in mesh '{}' missing POSITION attribute, skipping", srcMesh.name);
-                continue;
-            }
-
-            const auto& posAccessor = asset.accessors[posIt->accessorIndex];
-            dstPrim.vertices.resize(posAccessor.count);
-
-            fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(asset, posAccessor, [&](const auto& pos, size_t idx) {
-                dstPrim.vertices[idx].position[0] = pos.x();
-                dstPrim.vertices[idx].position[1] = pos.y();
-                dstPrim.vertices[idx].position[2] = pos.z();
-            });
-
-            auto normIt = srcPrim.findAttribute("NORMAL");
-            if (normIt != srcPrim.attributes.end()) {
-                const auto& normAccessor = asset.accessors[normIt->accessorIndex];
-                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(asset, normAccessor, [&](const auto& norm, size_t idx) {
-                    dstPrim.vertices[idx].normal[0] = norm.x();
-                    dstPrim.vertices[idx].normal[1] = norm.y();
-                    dstPrim.vertices[idx].normal[2] = norm.z();
-                });
-            }
-
-            auto uvIt = srcPrim.findAttribute("TEXCOORD_0");
-            if (uvIt != srcPrim.attributes.end()) {
-                const auto& uvAccessor = asset.accessors[uvIt->accessorIndex];
-                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(asset, uvAccessor, [&](const auto& uv, size_t idx) {
-                    dstPrim.vertices[idx].uv[0] = uv.x();
-                    dstPrim.vertices[idx].uv[1] = uv.y();
-                });
-            }
-
-            auto tanIt = srcPrim.findAttribute("TANGENT");
-            if (tanIt != srcPrim.attributes.end()) {
-                const auto& tanAccessor = asset.accessors[tanIt->accessorIndex];
-                dstPrim.hasTangents = true;
-                fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec4>(asset, tanAccessor, [&](const auto& tan, size_t idx) {
-                    dstPrim.vertices[idx].tangent[0] = tan.x();
-                    dstPrim.vertices[idx].tangent[1] = tan.y();
-                    dstPrim.vertices[idx].tangent[2] = tan.z();
-                    dstPrim.vertices[idx].tangent[3] = (tan.w() < 0.0f) ? -1.0f : 1.0f;
-                });
-            }
-
-            if (srcPrim.indicesAccessor.has_value()) {
-                const auto& idxAccessor = asset.accessors[*srcPrim.indicesAccessor];
-                dstPrim.indices.resize(idxAccessor.count);
-                fastgltf::copyFromAccessor<uint32_t>(asset, idxAccessor, dstPrim.indices.data());
-            }
-
-            dstMesh.primitives.push_back(std::move(dstPrim));
-        }
-
-        outModel.meshes.push_back(std::move(dstMesh));
-    }
-
-    // 5. Extract Hierarchical Scene Graph & Accumulate worldTransform
-    outModel.nodes.resize(asset.nodes.size());
-    for (size_t i = 0; i < asset.nodes.size(); ++i) {
-        const auto& srcNode = asset.nodes[i];
-        auto& dstNode = outModel.nodes[i];
-        dstNode.name = srcNode.name;
-        dstNode.meshIndex = srcNode.meshIndex.has_value() ? static_cast<int32_t>(*srcNode.meshIndex) : -1;
-
-        glm::mat4 localMat{ 1.0f };
-        if (auto* trs = std::get_if<fastgltf::TRS>(&srcNode.transform)) {
-            glm::vec3 t(trs->translation[0], trs->translation[1], trs->translation[2]);
-            glm::quat r(trs->rotation[3], trs->rotation[0], trs->rotation[1], trs->rotation[2]);
-            glm::vec3 s(trs->scale[0], trs->scale[1], trs->scale[2]);
-            localMat = glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
-        } else if (auto* mat = std::get_if<fastgltf::math::fmat4x4>(&srcNode.transform)) {
-            localMat = glm::make_mat4(mat->data());
-        }
-        dstNode.localTransform = localMat;
-
-        for (size_t childIdx : srcNode.children) {
-            dstNode.children.push_back(static_cast<int32_t>(childIdx));
-        }
-    }
-
-    auto computeWorld = [&](auto self, int32_t nodeIdx, const glm::mat4& parentWorld) -> void {
-        auto& node = outModel.nodes[nodeIdx];
-        node.worldTransform = parentWorld * node.localTransform;
-        for (int32_t childIdx : node.children) {
-            self(self, childIdx, node.worldTransform);
-        }
-    };
-
-    if (!asset.scenes.empty()) {
-        size_t sceneIdx = asset.defaultScene.value_or(0);
-        if (sceneIdx < asset.scenes.size()) {
-            for (size_t rootIdx : asset.scenes[sceneIdx].nodeIndices) {
-                outModel.rootNodes.push_back(static_cast<int32_t>(rootIdx));
-            }
-        }
-    } else {
-        std::vector<bool> hasParent(asset.nodes.size(), false);
-        for (const auto& n : asset.nodes) {
-            for (auto c : n.children) hasParent[c] = true;
-        }
-        for (size_t i = 0; i < hasParent.size(); ++i) {
-            if (!hasParent[i]) outModel.rootNodes.push_back(static_cast<int32_t>(i));
-        }
-    }
-
-    for (int32_t rootIdx : outModel.rootNodes) {
-        computeWorld(computeWorld, rootIdx, glm::mat4(1.0f));
-    }
+    ExtractSamplersAndTextures(asset, outModel);
+    ExtractMaterials(asset, outModel);
+    ExtractMeshes(asset, outModel);
+    ExtractSceneGraph(asset, outModel);
 
     VPX_LOG_INFO(Render, "Loaded glTF Model '{}' (Meshes: {}, Nodes: {}, Materials: {}, Textures: {}, Images: {})",
                  outModel.name, outModel.meshes.size(), outModel.nodes.size(),

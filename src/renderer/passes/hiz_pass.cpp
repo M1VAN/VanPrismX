@@ -185,32 +185,18 @@ HiZPass::InitInternal(const rhi::Context& context, const HiZPassCreateInfo& info
     return {};
 }
 
-void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept {
-    const uint32_t mipCount = params.hizPyramid.GetMipCount();
-    const VkImage hizImage = params.hizPyramid.GetImage();
-    if (!m_mip0Pipeline || !m_downsamplePipeline ||
-        params.depthImageView == VK_NULL_HANDLE ||
-        (params.transitionDepthToReadOnly && params.depthImage == VK_NULL_HANDLE) ||
-        params.depthExtent.width == 0 || params.depthExtent.height == 0 ||
-        hizImage == VK_NULL_HANDLE || mipCount == 0) {
-        return;
-    }
+namespace {
 
-    VPX_PROFILE_ZONE_COLOR("HiZPass::Execute", ::vpx::profile_color::Compute);
-    VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Hi-Z Pyramid Build");
-
-    // Pre-barrier:
-    // 1. Optional D32 depth: DEPTH_ATTACHMENT_OPTIMAL -> DEPTH_READ_ONLY_OPTIMAL (depth write -> compute sample)
-    // 2. HiZPyramid all mips: UNDEFINED -> GENERAL (prior compute read WAR & prior HiZPass storage write WAW -> compute storage write)
+void RecordHiZPreBarriers(VkCommandBuffer cmd, const HiZPassParams& params) noexcept {
     const VkImageSubresourceRange allHiZMips{
         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
         .baseMipLevel = 0u,
-        .levelCount = mipCount,
+        .levelCount = params.hizPyramid.GetMipCount(),
         .baseArrayLayer = 0u,
         .layerCount = 1u
     };
     const VkImageMemoryBarrier2 hizInitBarrier = rhi::MakeImageBarrier(
-        hizImage,
+        params.hizPyramid.GetImage(),
         VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_GENERAL,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -245,6 +231,46 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
     } else {
         rhi::CmdImageBarriers(cmd, { &hizInitBarrier, 1u });
     }
+}
+
+void TransitionHiZMipToShaderRead(VkCommandBuffer cmd, VkImage hizImage, uint32_t mipLevel) noexcept {
+    const VkImageSubresourceRange mipRange{
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = mipLevel,
+        .levelCount = 1u,
+        .baseArrayLayer = 0u,
+        .layerCount = 1u
+    };
+    rhi::CmdImageBarrier(
+        cmd,
+        hizImage,
+        VK_IMAGE_LAYOUT_GENERAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        mipRange
+    );
+}
+
+} // namespace
+
+void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept {
+    const uint32_t mipCount = params.hizPyramid.GetMipCount();
+    const VkImage hizImage = params.hizPyramid.GetImage();
+    if (!m_mip0Pipeline || !m_downsamplePipeline ||
+        params.depthImageView == VK_NULL_HANDLE ||
+        (params.transitionDepthToReadOnly && params.depthImage == VK_NULL_HANDLE) ||
+        params.depthExtent.width == 0 || params.depthExtent.height == 0 ||
+        hizImage == VK_NULL_HANDLE || mipCount == 0) {
+        return;
+    }
+
+    VPX_PROFILE_ZONE_COLOR("HiZPass::Execute", ::vpx::profile_color::Compute);
+    VPX_GPU_PROFILE_ZONE(params.gpuProfileCtx, cmd, "Hi-Z Pyramid Build");
+
+    RecordHiZPreBarriers(cmd, params);
 
     // 1. Mip 0: NPOT D32 depth -> Floor-POT HiZ Mip 0
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mip0Pipeline->GetHandle());
@@ -262,26 +288,7 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
     if (mipCount > 1u) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_downsamplePipeline->GetHandle());
         for (uint32_t mip = 1u; mip < mipCount; ++mip) {
-            // Barrier: mip - 1, GENERAL -> SHADER_READ_ONLY_OPTIMAL (storage write -> sampled read)
-            const VkImageSubresourceRange prevMipRange{
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .baseMipLevel = mip - 1u,
-                .levelCount = 1u,
-                .baseArrayLayer = 0u,
-                .layerCount = 1u
-            };
-            rhi::CmdImageBarrier(
-                cmd,
-                hizImage,
-                VK_IMAGE_LAYOUT_GENERAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                prevMipRange
-            );
-
+            TransitionHiZMipToShaderRead(cmd, hizImage, mip - 1u);
             PushAndDispatchHiZ(
                 cmd,
                 *m_downsamplePipeline,
@@ -294,26 +301,8 @@ void HiZPass::Execute(VkCommandBuffer cmd, const HiZPassParams& params) noexcept
         }
     }
 
-    // Post-barrier: transition ONLY the last mip from GENERAL -> SHADER_READ_ONLY_OPTIMAL
-    // so all mips 0..mipCount-1 are uniformly in SHADER_READ_ONLY_OPTIMAL for bindless reads.
-    const VkImageSubresourceRange lastMipRange{
-        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-        .baseMipLevel = mipCount - 1u,
-        .levelCount = 1u,
-        .baseArrayLayer = 0u,
-        .layerCount = 1u
-    };
-    rhi::CmdImageBarrier(
-        cmd,
-        hizImage,
-        VK_IMAGE_LAYOUT_GENERAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-        lastMipRange
-    );
+    // Post-barrier: transition the final mip so mips 0..mipCount-1 are uniformly SHADER_READ_ONLY_OPTIMAL
+    TransitionHiZMipToShaderRead(cmd, hizImage, mipCount - 1u);
 }
 
 } // namespace vpx::renderer

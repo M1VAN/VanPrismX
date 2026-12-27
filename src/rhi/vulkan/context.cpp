@@ -129,7 +129,7 @@ std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo&
 
     if (!InitAllocator()) return std::unexpected(ContextError::AllocatorInitFailed);
 
-    VPX_LOG_INFO(RHI, "Vulkan 1.3 Context initialized successfully for GPU: {}", m_gpuInfo.name);
+    VPX_LOG_INFO(RHI, "Vulkan 1.3 Context initialized successfully");
     return {};
 }
 

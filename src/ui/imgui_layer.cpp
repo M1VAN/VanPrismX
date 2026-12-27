@@ -178,7 +178,11 @@ std::expected<void, UiError> ImGuiLayer::InitInternal(const UiCreateInfo& info) 
     }
 
 
-    ImGui::StyleColorsDark(); // Use Classic one for now
+    if (info.enableDarkTheme) {
+        ApplyModernDarkTheme();
+    } else {
+        ImGui::StyleColorsLight();
+    }
 
     // 3. Initialize GLFW Backend
     if (!ImGui_ImplGlfw_InitForVulkan(static_cast<GLFWwindow*>(info.window->GetNativeHandle()), true)) {
@@ -270,145 +274,146 @@ float ImGuiLayer::GetMouseWheelDelta() const noexcept {
     return m_contextCreated ? ImGui::GetIO().MouseWheel : 0.0f;
 }
 
+namespace {
+
+void DrawPerformanceSection(std::string_view gpuName, double vramGB, float smoothedMs, float smoothedFps) noexcept {
+    ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "VanPrismX Engine v0.1.0");
+    ImGui::Separator();
+    ImGui::Text("GPU: %.*s", static_cast<int>(gpuName.size()), gpuName.data());
+    ImGui::Text("VRAM: %.2f GB", vramGB);
+    ImGui::Separator();
+    ImGui::Text("Frame Time: %.2f ms", smoothedMs);
+    ImGui::Text("FPS: %.1f", smoothedFps);
+}
+
+void DrawRenderControlsSection(RenderDiagnosticsInfo& renderInfo) noexcept {
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "PBR & Post-Process");
+    const char* debugModes[] = {
+        "PBR Shaded",
+        "Meshlet Clusters",
+        "World Normals",
+        "Barycentrics",
+        "Base Albedo",
+        "ORM (AO/Rough/Metal)",
+        "Mip-LOD Heatmap",
+        "Tangent Frame",
+        "White Furnace",
+        "Hi-Z Mip Preview",
+        "Hi-Z Two-Phase (Green=P1, Magenta=P2)"
+    };
+    int currentDebug = static_cast<int>(renderInfo.debugMode);
+    if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
+        renderInfo.debugMode = static_cast<uint32_t>(currentDebug);
+    }
+
+    if (renderInfo.debugMode == 9u && renderInfo.hizMipCount > 0u) {
+        const int maxMip = static_cast<int>(renderInfo.hizMipCount - 1u);
+        if (renderInfo.hizMipPreview < 0) {
+            renderInfo.hizMipPreview = 0;
+        } else if (renderInfo.hizMipPreview > maxMip) {
+            renderInfo.hizMipPreview = maxMip;
+        }
+        ImGui::SliderInt("Hi-Z Preview Mip", &renderInfo.hizMipPreview, 0, maxMip);
+    } else {
+        renderInfo.hizMipPreview = -1;
+    }
+
+    const char* toneMappers[] = { "Khronos PBR Neutral", "AgX", "ACES" };
+    int currentToneMap = static_cast<int>(renderInfo.toneMapMode);
+    if (ImGui::Combo("Tone Mapper", &currentToneMap, toneMappers, static_cast<int>(std::size(toneMappers)))) {
+        renderInfo.toneMapMode = static_cast<uint32_t>(currentToneMap);
+    }
+
+    ImGui::SliderFloat("Exposure (EV)", &renderInfo.exposureEV, -4.0f, 4.0f, "%.2f EV");
+    if (ImGui::Button("Reset Exposure")) {
+        renderInfo.exposureEV = 0.0f;
+    }
+}
+
+void DrawCullingSection(CullingDiagnosticsInfo& cullingInfo) noexcept {
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "GPU Meshlet Culling");
+
+    const uint32_t total = cullingInfo.totalMeshlets;
+    const uint32_t visible = cullingInfo.visibleMeshlets;
+    const uint32_t culled = (total >= visible) ? (total - visible) : 0u;
+    const float cullPercent = (total > 0u)
+        ? (static_cast<float>(culled) / static_cast<float>(total) * 100.0f)
+        : 0.0f;
+    const float visibleRatio = (total > 0u)
+        ? std::clamp(static_cast<float>(visible) / static_cast<float>(total), 0.0f, 1.0f)
+        : 0.0f;
+
+    ImGui::Text("Total Meshlets:    %u", total);
+    ImGui::Text("Frustum Culled:    %u", cullingInfo.frustumCulled);
+    ImGui::Text("Cone Culled:       %u", cullingInfo.coneCulled);
+    ImGui::Text("Phase 1 Occluded:  %u", cullingInfo.phase1Occluded);
+    ImGui::Text("Phase 1 Visible:   %u", cullingInfo.phase1Visible);
+    ImGui::Text("Phase 2 Rescued:   %u", cullingInfo.phase2Rescued);
+    ImGui::Text("Final Visible:     %u (%.1f%% culled)", visible, cullPercent);
+    if (cullingInfo.hizWidth > 0u && cullingInfo.hizHeight > 0u) {
+        ImGui::Text("Hi-Z Pyramid:      %ux%u (%u mips, hist: %s)",
+                    cullingInfo.hizWidth, cullingInfo.hizHeight, cullingInfo.hizMipCount,
+                    cullingInfo.historyValid ? "ON" : "OFF");
+    }
+
+    char overlay[32];
+    std::snprintf(overlay, sizeof(overlay), "%.1f%% visible", visibleRatio * 100.0f);
+    ImGui::ProgressBar(visibleRatio, ImVec2(-1.0f, 0.0f), overlay);
+
+    ImGui::Spacing();
+    ImGui::Checkbox("Enable Frustum Culling", &cullingInfo.enableFrustum);
+    ImGui::Checkbox("Enable Cone Backface Culling", &cullingInfo.enableCone);
+    ImGui::Checkbox("Enable Hi-Z Occlusion", &cullingInfo.enableHiZ);
+    if (!cullingInfo.enableHiZ) {
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo.enableTwoPhase);
+        ImGui::EndDisabled();
+    } else {
+        ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo.enableTwoPhase);
+    }
+    ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo.freezeCullingView);
+}
+
+void DrawCameraSection(CameraDiagnosticsInfo& cameraInfo) noexcept {
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Camera Controls");
+
+    const char* modes[] = { "Orbit mode", "Fly mode" };
+    ImGui::Combo("Mode", &cameraInfo.mode, modes, 2);
+
+    ImGui::Text("Position: [%.2f, %.2f, %.2f]", cameraInfo.posX, cameraInfo.posY, cameraInfo.posZ);
+    if (cameraInfo.mode == 0) {
+        ImGui::Text("Target: [%.2f, %.2f, %.2f]", cameraInfo.targetX, cameraInfo.targetY, cameraInfo.targetZ);
+    }
+
+    ImGui::SliderFloat("Speed", &cameraInfo.moveSpeed, 0.5f, 20.0f, "%.1f");
+    ImGui::SliderFloat("Sensitivity", &cameraInfo.mouseSensitivity, 0.01f, 1.0f, "%.2f");
+
+    if (ImGui::Button("Reset Camera View")) {
+        cameraInfo.requestReset = true;
+    }
+}
+
+} // namespace
+
 void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo) noexcept {
     (void)frameTimeMs;
     (void)fps;
 
     ImGuiIO& io = ImGui::GetIO();
-    float smoothedFps = io.Framerate;
-    float smoothedMs = 1000.0f / (smoothedFps > 0.0f ? smoothedFps : 1.0f);
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize;
+    const float smoothedFps = io.Framerate;
+    const float smoothedMs = 1000.0f / (smoothedFps > 0.0f ? smoothedFps : 1.0f);
 
     ImGui::SetNextWindowPos(ImVec2(15.0f, 15.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(0.85f);
 
-    if (ImGui::Begin("VanPrismX Diagnostics", nullptr, flags)) {
-        ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "VanPrismX Engine v0.1.0");
-        ImGui::Separator();
-        ImGui::Text("GPU: %.*s", static_cast<int>(gpuName.size()), gpuName.data());
-        ImGui::Text("VRAM: %.2f GB", vramGB);
-        ImGui::Separator();
-        ImGui::Text("Frame Time: %.2f ms", smoothedMs);
-        ImGui::Text("FPS: %.1f", smoothedFps);
-
-        // Render & Post-Processing Controls
-        if (renderInfo) {
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "PBR & Post-Process");
-            const char* debugModes[] = {
-                "PBR Shaded",
-                "Meshlet Clusters",
-                "World Normals",
-                "Barycentrics",
-                "Base Albedo",
-                "ORM (AO/Rough/Metal)",
-                "Mip-LOD Heatmap",
-                "Tangent Frame",
-                "White Furnace",
-                "Hi-Z Mip Preview",
-                "Hi-Z Two-Phase (Green=P1, Magenta=P2)"
-            };
-            int currentDebug = static_cast<int>(renderInfo->debugMode);
-            if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
-                renderInfo->debugMode = static_cast<uint32_t>(currentDebug);
-            }
-
-            if (renderInfo->debugMode == 9u && renderInfo->hizMipCount > 0u) {
-                const int maxMip = static_cast<int>(renderInfo->hizMipCount - 1u);
-                if (renderInfo->hizMipPreview < 0) {
-                    renderInfo->hizMipPreview = 0;
-                } else if (renderInfo->hizMipPreview > maxMip) {
-                    renderInfo->hizMipPreview = maxMip;
-                }
-                ImGui::SliderInt("Hi-Z Preview Mip", &renderInfo->hizMipPreview, 0, maxMip);
-            } else {
-                renderInfo->hizMipPreview = -1;
-            }
-
-            const char* toneMappers[] = { "Khronos PBR Neutral", "AgX", "ACES" };
-            int currentToneMap = static_cast<int>(renderInfo->toneMapMode);
-            if (ImGui::Combo("Tone Mapper", &currentToneMap, toneMappers, static_cast<int>(std::size(toneMappers)))) {
-                renderInfo->toneMapMode = static_cast<uint32_t>(currentToneMap);
-            }
-
-            ImGui::SliderFloat("Exposure (EV)", &renderInfo->exposureEV, -4.0f, 4.0f, "%.2f EV");
-            if (ImGui::Button("Reset Exposure")) {
-                renderInfo->exposureEV = 0.0f;
-            }
-        }
-
-        // GPU Meshlet Culling Section
-        if (cullingInfo) {
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "GPU Meshlet Culling");
-
-            const uint32_t total = cullingInfo->totalMeshlets;
-            const uint32_t visible = cullingInfo->visibleMeshlets;
-            const uint32_t culled = (total >= visible) ? (total - visible) : 0u;
-            const float cullPercent = (total > 0u)
-                ? (static_cast<float>(culled) / static_cast<float>(total) * 100.0f)
-                : 0.0f;
-            const float visibleRatio = (total > 0u)
-                ? std::clamp(static_cast<float>(visible) / static_cast<float>(total), 0.0f, 1.0f)
-                : 0.0f;
-
-            ImGui::Text("Total Meshlets:    %u", total);
-            ImGui::Text("Frustum Culled:    %u", cullingInfo->frustumCulled);
-            ImGui::Text("Cone Culled:       %u", cullingInfo->coneCulled);
-            ImGui::Text("Phase 1 Occluded:  %u", cullingInfo->phase1Occluded);
-            ImGui::Text("Phase 1 Visible:   %u", cullingInfo->phase1Visible);
-            ImGui::Text("Phase 2 Rescued:   %u", cullingInfo->phase2Rescued);
-            ImGui::Text("Final Visible:     %u (%.1f%% culled)", visible, cullPercent);
-            if (cullingInfo->hizWidth > 0u && cullingInfo->hizHeight > 0u) {
-                ImGui::Text("Hi-Z Pyramid:      %ux%u (%u mips, hist: %s)",
-                            cullingInfo->hizWidth, cullingInfo->hizHeight, cullingInfo->hizMipCount,
-                            cullingInfo->historyValid ? "ON" : "OFF");
-            }
-
-            char overlay[32];
-            std::snprintf(overlay, sizeof(overlay), "%.1f%% visible", visibleRatio * 100.0f);
-            ImGui::ProgressBar(visibleRatio, ImVec2(-1.0f, 0.0f), overlay);
-
-            ImGui::Spacing();
-            ImGui::Checkbox("Enable Frustum Culling", &cullingInfo->enableFrustum);
-            ImGui::Checkbox("Enable Cone Backface Culling", &cullingInfo->enableCone);
-            ImGui::Checkbox("Enable Hi-Z Occlusion", &cullingInfo->enableHiZ);
-            if (!cullingInfo->enableHiZ) {
-                ImGui::BeginDisabled();
-                ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo->enableTwoPhase);
-                ImGui::EndDisabled();
-            } else {
-                ImGui::Checkbox("Enable Two-Phase Rescue", &cullingInfo->enableTwoPhase);
-            }
-            ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo->freezeCullingView);
-        }
-
-
-        // Camera Controls Section inside Diagnostics
-        if (cameraInfo) {
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Camera Controls");
-
-            // 1. Camera Mode Combo
-            const char* modes[] = { "Orbit mode", "Fly mode" };
-            ImGui::Combo("Mode", &cameraInfo->mode, modes, 2);
-
-            // 2. Coordinates
-            ImGui::Text("Position: [%.2f, %.2f, %.2f]", cameraInfo->posX, cameraInfo->posY, cameraInfo->posZ);
-            if (cameraInfo->mode == 0) {
-                ImGui::Text("Target: [%.2f, %.2f, %.2f]", cameraInfo->targetX, cameraInfo->targetY, cameraInfo->targetZ);
-            }
-
-            // 3. Speed & Sensitivity Tuning
-            ImGui::SliderFloat("Speed", &cameraInfo->moveSpeed, 0.5f, 20.0f, "%.1f");
-            ImGui::SliderFloat("Sensitivity", &cameraInfo->mouseSensitivity, 0.01f, 1.0f, "%.2f");
-
-            // 4. Reset View Button
-            if (ImGui::Button("Reset Camera View")) {
-                cameraInfo->requestReset = true;
-            }
-        }
+    if (ImGui::Begin("VanPrismX Diagnostics", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        DrawPerformanceSection(gpuName, vramGB, smoothedMs, smoothedFps);
+        if (renderInfo)  DrawRenderControlsSection(*renderInfo);
+        if (cullingInfo) DrawCullingSection(*cullingInfo);
+        if (cameraInfo)  DrawCameraSection(*cameraInfo);
     }
     ImGui::End();
 }

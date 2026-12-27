@@ -1,8 +1,8 @@
 #pragma once
 
-#include "assets/textures/texture_loader.h"
 #include "renderer/scene/gpu_material.h"
 #include "renderer/scene/meshlet.h"
+#include "renderer/scene/meshlet_scene_baker.h"
 #include "rhi/pipeline/bindless_heap.h"
 #include "rhi/resources/buffer.h"
 #include "rhi/resources/image.h"
@@ -16,6 +16,7 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,10 +24,6 @@
 namespace vpx::core {
 class JobSystem;
 } // namespace vpx::core
-
-namespace vpx::assets {
-struct GltfModel;
-} // namespace vpx::assets
 
 namespace vpx::renderer {
 
@@ -38,36 +35,6 @@ enum class MeshletModelError : uint8_t {
 };
 
 [[nodiscard]] std::string_view MeshletModelErrorToString(MeshletModelError error) noexcept;
-
-enum class MaterialTextureChannel : uint8_t {
-    BaseColor = 0,
-    Normal    = 1,
-    Orm       = 2,
-    Emissive  = 3
-};
-
-struct BakedTexture {
-    assets::DecodedTexture decoded;
-    std::string debugName;
-};
-
-struct MaterialTextureRef {
-    uint32_t materialIndex = 0;
-    MaterialTextureChannel channel = MaterialTextureChannel::BaseColor;
-    uint32_t bakedTextureIndex = 0;
-};
-
-struct BakedMeshletScene {
-    MeshletData meshletData;
-    uint32_t opaqueMeshletCount = 0;
-    uint32_t maskMeshletCount = 0;
-    std::vector<GpuMaterial> materials;
-    std::vector<BakedTexture> textures;
-    std::vector<MaterialTextureRef> textureRefs;
-    glm::vec3 boundingCenter{ 0.0f };
-    float boundingRadius = 0.0f;
-    std::string debugName;
-};
 
 class MeshletModel;
 
@@ -92,7 +59,7 @@ public:
     MeshletModel(MeshletModel&& other) noexcept;
     MeshletModel& operator=(MeshletModel&& other) noexcept;
 
-    // Stages 1 & 2 (CPU-only, thread-safe): glTF parse + parallel texture decode + LPT parallel meshlet bake & alpha partition.
+    // Convenience forwarding wrapper to MeshletSceneBaker::BakeFromFile.
     [[nodiscard]] static std::expected<BakedMeshletScene, MeshletModelError>
     BakeFromFile(
         const std::filesystem::path& gltfPath,
@@ -176,13 +143,6 @@ private:
         std::unique_ptr<rhi::Image> image;
         rhi::TextureHandle handle{};
     };
-
-    static void BakeMaterialsAndTextures(
-        const assets::GltfModel& gltfModel,
-        core::JobSystem* jobSystem,
-        bool allowBlockCompression,
-        BakedMeshletScene& outScene
-    ) noexcept;
 
     [[nodiscard]] std::expected<rhi::ImageTransferReceipt, MeshletModelError> UploadAndRegisterTextures(
         const rhi::Context& context,
