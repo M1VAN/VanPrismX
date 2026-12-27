@@ -133,7 +133,6 @@ private:
     [[nodiscard]] std::expected<void, ContextError> CreateInstance(const ContextCreateInfo& info) noexcept;
     bool CreateSurface(const core::Window& window) noexcept;
     bool SelectPhysicalDevice() noexcept;
-    QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device) noexcept;
     bool CreateLogicalDevice() noexcept;
     bool InitAllocator() noexcept;
     void AuditVmaZeroLeaksBeforeDestroy() const noexcept;

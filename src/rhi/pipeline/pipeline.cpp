@@ -59,15 +59,15 @@ Pipeline& Pipeline::operator=(Pipeline&& other) noexcept {
 }
 
 std::expected<std::unique_ptr<Pipeline>, PipelineError>
-Pipeline::Create(const PipelineCreateInfo& info) noexcept {
+Pipeline::Create(const Context& context, const PipelineCreateInfo& info) noexcept {
     VPX_PROFILE_ZONE_COLOR("Pipeline::Create", ::vpx::profile_color::Pipeline); // Profile compilation time
-    if (!info.context) {
-        VPX_LOG_ERROR(RHI, "Pipeline::Create failed: Null context provided");
+    if (context.GetDevice() == VK_NULL_HANDLE) {
+        VPX_LOG_ERROR(RHI, "Pipeline::Create failed: Invalid context (null VkDevice)");
         return std::unexpected(PipelineError::InvalidContext);
     }
 
     auto pipeline = std::make_unique<Pipeline>(PrivateToken{});
-    auto result = pipeline->InitInternal(info);
+    auto result = pipeline->InitInternal(context, info);
     if (!result.has_value()) {
         return std::unexpected(result.error());
     }
@@ -75,8 +75,8 @@ Pipeline::Create(const PipelineCreateInfo& info) noexcept {
     return pipeline;
 }
 
-std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateInfo& info) noexcept {
-    m_context = info.context;
+std::expected<void, PipelineError> Pipeline::InitInternal(const Context& context, const PipelineCreateInfo& info) noexcept {
+    m_context = &context;
     VkDevice device = m_context->GetDevice();
 
     // 1. Create Shader Modules (RAII: destroyed automatically on scope exit)
@@ -103,6 +103,7 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
 
     // 2. Setup Shader Stage Infos
     std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
+    shaderStages.reserve(3);
 
     if (taskModule.IsValid()) {
         shaderStages.push_back(VkPipelineShaderStageCreateInfo{
@@ -127,7 +128,26 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .pName = "main"
     });
 
-    // 3. Create Pipeline Layout (Push Constants)
+    if (auto layoutRes = CreatePipelineLayout(info); !layoutRes.has_value()) {
+        return std::unexpected(layoutRes.error());
+    }
+    if (auto pipeRes = CreateGraphicsPipeline(info, shaderStages); !pipeRes.has_value()) {
+        return std::unexpected(pipeRes.error());
+    }
+
+#ifndef NDEBUG
+    if (!info.debugName.empty()) {
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE, m_pipeline, info.debugName);
+        const std::string layoutName = std::string(info.debugName) + "_Layout";
+        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE_LAYOUT, m_pipelineLayout, layoutName);
+    }
+#endif
+
+    VPX_LOG_INFO(RHI, "Created Vulkan 1.3 Mesh Shader Pipeline [{}] successfully", info.debugName);
+    return {};
+}
+
+std::expected<void, PipelineError> Pipeline::CreatePipelineLayout(const PipelineCreateInfo& info) noexcept {
     VkPushConstantRange pushConstantRange{
         .stageFlags = info.pushConstantStages,
         .offset = 0,
@@ -142,22 +162,27 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .pPushConstantRanges = (info.pushConstantSize > 0) ? &pushConstantRange : nullptr
     };
 
-    VkResult layoutRes = vkCreatePipelineLayout(device, &layoutInfo, nullptr, &m_pipelineLayout);
+    VkResult layoutRes = vkCreatePipelineLayout(m_context->GetDevice(), &layoutInfo, nullptr, &m_pipelineLayout);
     VPX_VK_CHECK(layoutRes, "vkCreatePipelineLayout");
     if (layoutRes != VK_SUCCESS) {
         return std::unexpected(PipelineError::PipelineLayoutCreationFailed);
     }
+    return {};
+}
 
-    // 4. Configure Dynamic States
-    std::vector<VkDynamicState> dynamicStates = {
+std::expected<void, PipelineError> Pipeline::CreateGraphicsPipeline(
+    const PipelineCreateInfo& info,
+    std::span<const VkPipelineShaderStageCreateInfo> shaderStages
+) noexcept {
+    constexpr VkDynamicState k_DynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR
     };
 
     VkPipelineDynamicStateCreateInfo dynamicStateInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = static_cast<uint32_t>(dynamicStates.size()),
-        .pDynamicStates = dynamicStates.data()
+        .dynamicStateCount = 2u,
+        .pDynamicStates = k_DynamicStates
     };
 
     VkPipelineViewportStateCreateInfo viewportStateInfo{
@@ -166,7 +191,6 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .scissorCount = 1
     };
 
-    // 5. Rasterization State
     VkPipelineRasterizationStateCreateInfo rasterInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .polygonMode = info.polygonMode,
@@ -175,13 +199,11 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .lineWidth = 1.0f
     };
 
-    // 6. Multisample State
     VkPipelineMultisampleStateCreateInfo multisampleInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT
     };
 
-    // 7 . Depth Stencil State
     VkPipelineDepthStencilStateCreateInfo depthInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = info.depthTest ? VK_TRUE : VK_FALSE,
@@ -189,7 +211,6 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .depthCompareOp = info.depthCompareOp
     };
 
-    // 8. Color Blend State
     VkPipelineColorBlendAttachmentState colorBlendAttachment{
         .blendEnable = VK_FALSE,
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -202,7 +223,6 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .pAttachments = &colorBlendAttachment
     };
 
-    // 9. Vulkan 1.3 Dynamic Rendering Chain
     VkPipelineRenderingCreateInfo renderingInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = 1,
@@ -210,7 +230,6 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .depthAttachmentFormat = info.depthFormat
     };
 
-    // 10. Assemble Mesh Graphics Pipeline (Zero vertex input)
     VkGraphicsPipelineCreateInfo pipelineInfo{
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = &renderingInfo,
@@ -227,22 +246,13 @@ std::expected<void, PipelineError> Pipeline::InitInternal(const PipelineCreateIn
         .layout = m_pipelineLayout
     };
 
-    VkResult pipelineRes = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline);
+    VkResult pipelineRes = vkCreateGraphicsPipelines(
+        m_context->GetDevice(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline
+    );
     VPX_VK_CHECK(pipelineRes, "vkCreateGraphicsPipelines (Mesh Shader)");
-
     if (pipelineRes != VK_SUCCESS) {
         return std::unexpected(PipelineError::PipelineCreationFailed);
     }
-
-#ifndef NDEBUG
-    if (!info.debugName.empty()) {
-        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE, m_pipeline, info.debugName);
-        const std::string layoutName = std::string(info.debugName) + "_Layout";
-        SetDebugObjectName(device, VK_OBJECT_TYPE_PIPELINE_LAYOUT, m_pipelineLayout, layoutName);
-    }
-#endif
-
-    VPX_LOG_INFO(RHI, "Created Vulkan 1.3 Mesh Shader Pipeline [{}] successfully", info.debugName);
     return {};
 }
 

@@ -28,6 +28,9 @@ target_link_libraries(vpx_core
 add_library(vpx_rhi STATIC
     rhi/vulkan/vma_impl.cpp
     rhi/vulkan/context.cpp
+    rhi/vulkan/physical_device_selector.cpp
+    rhi/vulkan/immediate_submit.cpp
+    rhi/vulkan/image_upload_utils.cpp
     rhi/vulkan/validation.cpp
     rhi/vulkan/swapchain.cpp
     rhi/vulkan/frame_data.cpp
@@ -36,6 +39,7 @@ add_library(vpx_rhi STATIC
     rhi/pipeline/shader_module.cpp
     rhi/pipeline/pipeline.cpp
     rhi/pipeline/compute_pipeline.cpp
+    rhi/pipeline/bindless_slot_allocator.cpp
     rhi/pipeline/bindless_heap.cpp
     rhi/resources/buffer.cpp
     rhi/resources/image.cpp

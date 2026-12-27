@@ -8,6 +8,7 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace vpx::rhi {
@@ -23,8 +24,6 @@ enum class PipelineError : uint8_t {
 [[nodiscard]] std::string_view PipelineErrorToString(PipelineError error) noexcept;
 
 struct PipelineCreateInfo {
-    const Context* context = nullptr;
-
     // SPIR-V Shader File Paths
     std::filesystem::path meshShaderPath;
     std::filesystem::path fragmentShaderPath;
@@ -69,7 +68,7 @@ public:
 
     // Factory Method
     [[nodiscard]] static std::expected<std::unique_ptr<Pipeline>, PipelineError>
-    Create(const PipelineCreateInfo& info) noexcept;
+    Create(const Context& context, const PipelineCreateInfo& info) noexcept;
 
     void Destroy() noexcept;
 
@@ -79,7 +78,12 @@ public:
     [[nodiscard]] VkPipelineBindPoint GetBindPoint() const noexcept { return VK_PIPELINE_BIND_POINT_GRAPHICS; }
 
 private:
-    std::expected<void, PipelineError> InitInternal(const PipelineCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, PipelineError> InitInternal(const Context& context, const PipelineCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, PipelineError> CreatePipelineLayout(const PipelineCreateInfo& info) noexcept;
+    [[nodiscard]] std::expected<void, PipelineError> CreateGraphicsPipeline(
+        const PipelineCreateInfo& info,
+        std::span<const VkPipelineShaderStageCreateInfo> shaderStages
+    ) noexcept;
 
     const Context* m_context = nullptr;
     VkPipeline m_pipeline = VK_NULL_HANDLE;

@@ -1,9 +1,9 @@
 #pragma once
 
+#include "rhi/resources/image.h"
 #include "rhi/vulkan/context.h"
 
 #include <volk.h>
-#include <vk_mem_alloc.h>
 
 #include <cstdint>
 #include <expected>
@@ -53,8 +53,8 @@ public:
     void Destroy() noexcept;
 
     // Getters
-    [[nodiscard]] VkImage GetImage() const noexcept { return m_image; }
-    [[nodiscard]] VkImageView GetImageView() const noexcept { return m_imageView; }
+    [[nodiscard]] VkImage GetImage() const noexcept { return m_image ? m_image->GetHandle() : VK_NULL_HANDLE; }
+    [[nodiscard]] VkImageView GetImageView() const noexcept { return m_image ? m_image->GetView() : VK_NULL_HANDLE; }
     [[nodiscard]] static constexpr VkFormat GetFormat() noexcept { return Format; }
     [[nodiscard]] VkExtent2D GetExtent() const noexcept { return m_extent; }
     [[nodiscard]] uint32_t GetWidth() const noexcept { return m_extent.width; }
@@ -64,9 +64,7 @@ private:
     [[nodiscard]] std::expected<void, HdrColorBufferError> CreateInternal() noexcept;
 
     const rhi::Context* m_context = nullptr;
-    VkImage m_image = VK_NULL_HANDLE;
-    VmaAllocation m_allocation = VK_NULL_HANDLE;
-    VkImageView m_imageView = VK_NULL_HANDLE;
+    std::unique_ptr<rhi::Image> m_image;
     VkExtent2D m_extent{ 0, 0 };
     std::string m_debugName;
 };

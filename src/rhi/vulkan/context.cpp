@@ -2,11 +2,9 @@
 
 #include "core/logging.h"
 #include "rhi/vulkan/debug_utils.h"
+#include "rhi/vulkan/physical_device_selector.h"
 #include "rhi/vulkan/vk_check.h"
 
-#include <array>
-#include <cstdlib>
-#include <cstring>
 #include <set>
 #include <vector>
 
@@ -192,312 +190,15 @@ bool Context::CreateSurface(const core::Window& window) noexcept {
     return res == VK_SUCCESS;
 }
 
-// Priority Search Algorithm for Queue Families
-
-QueueFamilyIndices Context::FindQueueFamilies(VkPhysicalDevice device) noexcept {
-    QueueFamilyIndices indices;
-    uint32_t queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, queueFamilies.data());
-
-    // 1. Graphics & Present Search
-    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
-        if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            VkBool32 presentSupport = VK_FALSE;
-            if (m_surface != VK_NULL_HANDLE) {
-                VkResult surfRes = vkGetPhysicalDeviceSurfaceSupportKHR(device, i, m_surface, &presentSupport);
-                VPX_VK_CHECK(surfRes, "vkGetPhysicalDeviceSurfaceSupportKHR");
-                if (surfRes != VK_SUCCESS) {
-                    presentSupport = VK_FALSE;
-                }
-            } else {
-                presentSupport = VK_TRUE;
-            }
-
-            if (presentSupport) {
-                indices.graphics = i;
-                indices.present = i;
-                break;
-            }
-        }
-    }
-
-    // 2. Dedicated Compute Search (Compute without Graphics)
-    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
-        if ((queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
-            !(queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-            indices.compute = i;
-            break;
-        }
-    }
-    if (!indices.compute.has_value() && indices.graphics.has_value()) {
-        indices.compute = indices.graphics; // Fallback to Graphics family
-    }
-
-    // 3. Dedicated Transfer Search (Transfer without Graphics and without Compute)
-    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
-        if ((queueFamilies[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
-            !(queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-            !(queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-            indices.transfer = i;
-            break;
-        }
-    }
-    if (!indices.transfer.has_value()) {
-        indices.transfer = indices.compute; // Fallback to Compute or Graphics family
-    }
-
-    return indices;
-}
-
-namespace {
-
-[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device, bool requireSwapchain) noexcept {
-    uint32_t extCount = 0;
-    VkResult countRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
-    VPX_VK_CHECK(countRes, "vkEnumerateDeviceExtensionProperties (count)");
-    if (countRes != VK_SUCCESS || extCount == 0) return false;
-    std::vector<VkExtensionProperties> available(extCount);
-    VkResult listRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
-    VPX_VK_CHECK(listRes, "vkEnumerateDeviceExtensionProperties (list)");
-    if (listRes != VK_SUCCESS) return false;
-
-    std::vector<const char*> requiredExts = {
-        VK_EXT_MESH_SHADER_EXTENSION_NAME,
-        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
-    };
-    if (requireSwapchain) {
-        requiredExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    }
-
-    for (const char* req : requiredExts) {
-        bool found = false;
-        for (const auto& ext : available) {
-            if (std::strcmp(ext.extensionName, req) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
-    }
-    return true;
-}
-
-[[nodiscard]] bool SupportsRequiredFeatures(VkPhysicalDevice device, bool requireSwapchain) noexcept {
-    if (!SupportsRequiredDeviceExtensions(device, requireSwapchain)) return false;
-
-    VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
-    };
-    VkPhysicalDeviceVulkan13Features features13{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .pNext = &meshFeatures
-    };
-    VkPhysicalDeviceVulkan12Features features12{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        .pNext = &features13
-    };
-    VkPhysicalDeviceFeatures2 features2{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .pNext = &features12
-    };
-    vkGetPhysicalDeviceFeatures2(device, &features2);
-
-    return features2.features.shaderInt64 == VK_TRUE &&
-           features2.features.geometryShader == VK_TRUE &&
-           features2.features.shaderSampledImageArrayDynamicIndexing == VK_TRUE &&
-           features2.features.samplerAnisotropy == VK_TRUE &&
-           features12.drawIndirectCount == VK_TRUE &&
-           features12.shaderInt8 == VK_TRUE &&
-           features12.descriptorIndexing == VK_TRUE &&
-           features12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
-           features12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
-           features12.descriptorBindingPartiallyBound == VK_TRUE &&
-           features12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
-           features12.runtimeDescriptorArray == VK_TRUE &&
-           features12.scalarBlockLayout == VK_TRUE &&
-           features12.timelineSemaphore == VK_TRUE &&
-           features12.bufferDeviceAddress == VK_TRUE &&
-           features13.shaderDemoteToHelperInvocation == VK_TRUE &&
-           features13.inlineUniformBlock == VK_TRUE &&
-           features13.synchronization2 == VK_TRUE &&
-           features13.dynamicRendering == VK_TRUE &&
-           meshFeatures.taskShader == VK_TRUE &&
-           meshFeatures.meshShader == VK_TRUE;
-}
-
-} // namespace
-
-// Two-Pass Discrete-First GPU Selection Algorithm
 bool Context::SelectPhysicalDevice() noexcept {
-    uint32_t deviceCount = 0;
-    VkResult countRes = vkEnumeratePhysicalDevices(m_instance, &deviceCount, nullptr);
-    VPX_VK_CHECK(countRes, "vkEnumeratePhysicalDevices (count)");
-
-    if (countRes != VK_SUCCESS || deviceCount == 0) {
-        VPX_LOG_FATAL(RHI, "Failed to find GPUs with Vulkan support");
+    auto selected = rhi::SelectPhysicalDevice(m_instance, m_surface, m_headless);
+    if (!selected.has_value()) {
         return false;
     }
-
-    std::vector<VkPhysicalDevice> devices(deviceCount);
-    VkResult listRes = vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices.data());
-    VPX_VK_CHECK(listRes, "vkEnumeratePhysicalDevices (list)");
-    if (listRes != VK_SUCCESS) {
-        return false;
-    }
-
-    VkPhysicalDevice selectedDevice = VK_NULL_HANDLE;
-    QueueFamilyIndices selectedIndices;
-
-    // Pass 1: Search specifically for a DISCRETE GPU
-    for (const auto& device : devices) {
-        VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(device, &props);
-
-        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
-            props.apiVersion >= VK_API_VERSION_1_3) {
-
-            QueueFamilyIndices indices = FindQueueFamilies(device);
-            if (indices.IsComplete() && SupportsRequiredFeatures(device, !m_headless)) {
-                selectedDevice = device;
-                selectedIndices = indices;
-                break; // Found a valid Discrete GPU, stop searching immediately
-            }
-        }
-    }
-
-    // Pass 2: Fallback to Integrated or Software GPU if no Discrete GPU exists
-    if (selectedDevice == VK_NULL_HANDLE) {
-        VPX_LOG_WARN(RHI, "No Discrete GPU found. Falling back to Integrated or Software GPU...");
-
-        for (const auto& device : devices) {
-            VkPhysicalDeviceProperties props;
-            vkGetPhysicalDeviceProperties(device, &props);
-
-            if (props.apiVersion >= VK_API_VERSION_1_3) {
-                QueueFamilyIndices indices = FindQueueFamilies(device);
-                if (indices.IsComplete() && SupportsRequiredFeatures(device, !m_headless)) {
-                    selectedDevice = device;
-                    selectedIndices = indices;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (selectedDevice != VK_NULL_HANDLE) {
-        m_physicalDevice = selectedDevice;
-        m_queueFamilies = selectedIndices;
-
-        VkPhysicalDeviceSubgroupProperties subgroupProps{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-            .pNext = nullptr
-        };
-        VkPhysicalDeviceMeshShaderPropertiesEXT meshProps{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT,
-            .pNext = &subgroupProps
-        };
-        VkPhysicalDeviceDescriptorIndexingProperties indexingProps{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
-            .pNext = &meshProps
-        };
-        VkPhysicalDeviceProperties2 props2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &indexingProps
-        };
-        vkGetPhysicalDeviceProperties2(m_physicalDevice, &props2);
-
-        VkPhysicalDeviceVulkan12Features supported12{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-            .pNext = nullptr
-        };
-        VkPhysicalDeviceFeatures2 features2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &supported12
-        };
-        vkGetPhysicalDeviceFeatures2(m_physicalDevice, &features2);
-
-        VkFormatProperties3 fmtProps3{
-            .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
-            .pNext = nullptr
-        };
-        VkFormatProperties2 fmtProps2{
-            .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-            .pNext = &fmtProps3
-        };
-        vkGetPhysicalDeviceFormatProperties2(m_physicalDevice, VK_FORMAT_R32_SFLOAT, &fmtProps2);
-
-        VkPhysicalDeviceMemoryProperties memProps;
-        vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &memProps);
-
-        // ReBAR VRAM Calculation Fix: Query max size among DEVICE_LOCAL heaps
-        VkDeviceSize maxVram = 0;
-        for (uint32_t h = 0; h < memProps.memoryHeapCount; ++h) {
-            if ((memProps.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
-                memProps.memoryHeaps[h].size > maxVram) {
-                maxVram = memProps.memoryHeaps[h].size;
-            }
-        }
-
-        constexpr uint32_t k_DesiredMaxTextures = 65536u;
-        constexpr uint32_t k_DesiredMaxSamplers = 16u;
-        const uint32_t hwMaxSampled = std::min(
-            indexingProps.maxDescriptorSetUpdateAfterBindSampledImages,
-            indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages
-        );
-
-        const bool hasSamplerFilterMinmax = (supported12.samplerFilterMinmax == VK_TRUE);
-        const VkFormatFeatureFlags2 requiredMinmaxFlags =
-            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_MINMAX_BIT |
-            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        const bool hasR32FloatMinmax = hasSamplerFilterMinmax &&
-            ((fmtProps3.optimalTilingFeatures & requiredMinmaxFlags) == requiredMinmaxFlags);
-        const bool hasQuadAllStages = (subgroupProps.quadOperationsInAllStages == VK_TRUE) &&
-            ((subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0);
-
-        m_gpuInfo = GpuDeviceInfo{
-            .name = props2.properties.deviceName,
-            .deviceType = props2.properties.deviceType,
-            .driverVersion = props2.properties.driverVersion,
-            .apiVersion = props2.properties.apiVersion,
-            .vramBytes = maxVram,
-            .maxSamplerAnisotropy = props2.properties.limits.maxSamplerAnisotropy,
-            .optimalBufferCopyOffsetAlignment = std::max<VkDeviceSize>(
-                16u, props2.properties.limits.optimalBufferCopyOffsetAlignment
-            ),
-            .maxBindlessTextures = std::min(k_DesiredMaxTextures, hwMaxSampled),
-            .maxBindlessSamplers = std::min(
-                k_DesiredMaxSamplers,
-                std::min(
-                    indexingProps.maxDescriptorSetUpdateAfterBindSamplers,
-                    indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers
-                )
-            ),
-            .maxMeshWorkGroupCountX = meshProps.maxMeshWorkGroupCount[0],
-            .textureCompressionBC = (features2.features.textureCompressionBC == VK_TRUE),
-            .samplerFilterMinmax = hasSamplerFilterMinmax,
-            .r32FloatFilterMinmax = hasR32FloatMinmax,
-            .quadOperationsInAllStages = hasQuadAllStages
-        };
-
-        double vramGB = static_cast<double>(maxVram) / (1024.0 * 1024.0 * 1024.0);
-        VPX_LOG_INFO(RHI, "Selected GPU: {} (VRAM: {:.2f} GB) [Driver: {}.{}.{}] (Bindless: {}/{} tex/samp, BCn: {}, MinmaxR32F: {}, QuadAll: {}, MaxMeshWG.x: {})",
-                     m_gpuInfo.name, vramGB,
-                     VK_VERSION_MAJOR(m_gpuInfo.driverVersion),
-                     VK_VERSION_MINOR(m_gpuInfo.driverVersion),
-                     VK_VERSION_PATCH(m_gpuInfo.driverVersion),
-                     m_gpuInfo.maxBindlessTextures,
-                     m_gpuInfo.maxBindlessSamplers,
-                     m_gpuInfo.textureCompressionBC ? "ON" : "OFF",
-                     m_gpuInfo.r32FloatFilterMinmax ? "ON" : "OFF",
-                     m_gpuInfo.quadOperationsInAllStages ? "ON" : "OFF",
-                     m_gpuInfo.maxMeshWorkGroupCountX);
-        return true;
-    }
-
-    VPX_LOG_FATAL(RHI, "Failed to find a suitable Vulkan 1.3 GPU");
-    return false;
+    m_physicalDevice = selected->physicalDevice;
+    m_queueFamilies = selected->queueFamilies;
+    m_gpuInfo = std::move(selected->gpuInfo);
+    return true;
 }
 
 bool Context::CreateLogicalDevice() noexcept {
@@ -520,65 +221,17 @@ bool Context::CreateLogicalDevice() noexcept {
         });
     }
 
-    // Mesh Shader Features (VK_EXT_mesh_shader)
-    VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeature{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
-        .pNext = nullptr,
-        .taskShader = VK_TRUE,
-        .meshShader = VK_TRUE
-    };
-
-    // Vulkan 1.3 & 1.2 Feature Chains
-    VkPhysicalDeviceVulkan13Features features13{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .pNext = &meshShaderFeature,
-        .inlineUniformBlock = VK_TRUE,
-        .shaderDemoteToHelperInvocation = VK_TRUE, // Enables OpDemoteToHelperInvocation for alpha-mask discard
-        .synchronization2 = VK_TRUE,
-        .dynamicRendering = VK_TRUE
-    };
-
-    VkPhysicalDeviceVulkan12Features features12{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        .pNext = &features13,
-        .drawIndirectCount = VK_TRUE, // GPU-driven indirect draw count
-        .shaderInt8 = VK_TRUE, // SPIR-V Int8 capability
-        .descriptorIndexing = VK_TRUE,
-        .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
-        .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
-        .descriptorBindingUpdateUnusedWhilePending = VK_TRUE,
-        .descriptorBindingPartiallyBound = VK_TRUE,
-        .runtimeDescriptorArray = VK_TRUE,
-        .samplerFilterMinmax = m_gpuInfo.samplerFilterMinmax ? VK_TRUE : VK_FALSE,
-        .scalarBlockLayout = VK_TRUE, // scalar struct layout
-        .timelineSemaphore = VK_TRUE,
-        .bufferDeviceAddress = VK_TRUE
-    };
-
-    std::vector<const char*> deviceExtensions = {
-        VK_EXT_MESH_SHADER_EXTENSION_NAME,
-        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
-    };
-    if (!m_headless) {
-        deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    }
-
-    // Enable Vulkan 1.0 Core Features
-    VkPhysicalDeviceFeatures deviceFeatures10{};
-    deviceFeatures10.shaderInt64 = VK_TRUE; // Enables 64-bit integer instructions in SPIR-V
-    deviceFeatures10.geometryShader = VK_TRUE; // Enables OpCapability Geometry for PrimitiveId in Fragment Shaders
-    deviceFeatures10.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    deviceFeatures10.samplerAnisotropy = VK_TRUE;
-    deviceFeatures10.textureCompressionBC = m_gpuInfo.textureCompressionBC ? VK_TRUE : VK_FALSE;
+    RequiredDeviceFeatureChain featureChain = BuildEnabledDeviceFeatureChain(m_gpuInfo);
+    const std::vector<const char*> deviceExtensions = GetRequiredDeviceExtensions(m_headless);
 
     VkDeviceCreateInfo deviceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &features12,
+        .pNext = featureChain.LinkChain(),
         .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
         .pQueueCreateInfos = queueCreateInfos.data(),
         .enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size()),
         .ppEnabledExtensionNames = deviceExtensions.data(),
-        .pEnabledFeatures = &deviceFeatures10
+        .pEnabledFeatures = &featureChain.features10
     };
 
     VkResult res = vkCreateDevice(m_physicalDevice, &deviceCreateInfo, nullptr, &m_device);
