@@ -4,8 +4,6 @@
 #include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
-#include <GLFW/glfw3.h>
-
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -148,14 +146,10 @@ std::expected<void, ContextError> Context::CreateInstance(const ContextCreateInf
         .apiVersion = VK_API_VERSION_1_3
     };
 
-    std::vector<const char*> extensions;
-    if (info.window != nullptr) {
-        uint32_t glfwExtCount = 0;
-        const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtCount);
-        if (glfwExtensions && glfwExtCount > 0) {
-            extensions.assign(glfwExtensions, glfwExtensions + glfwExtCount);
-        }
-    }
+    std::vector<const char*> extensions(
+        info.requiredInstanceExtensions.begin(),
+        info.requiredInstanceExtensions.end()
+    );
 
     std::vector<const char*> layers;
     ValidationInstanceChain validationChain;

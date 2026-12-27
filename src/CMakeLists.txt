@@ -16,11 +16,11 @@ target_link_libraries(vpx_core
     PUBLIC
         vpx_compiler_options
         vpx_sanitizers
-        glfw
         Vulkan::Headers
         glm::glm-header-only
         $<$<BOOL:${VPX_ENABLE_PROFILING}>:Tracy::TracyClient>
     PRIVATE
+        glfw
         enkiTS
 )
 
@@ -51,7 +51,6 @@ target_link_libraries(vpx_rhi PUBLIC
     Vulkan::Headers
     GPUOpen::VulkanMemoryAllocator
     volk
-    meshoptimizer
 )
 
 # 3. UI Module Target
@@ -80,7 +79,15 @@ target_include_directories(vpx_ui PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/include"
 )
-target_link_libraries(vpx_ui PUBLIC vpx_rhi vpx_core glfw Vulkan::Headers volk)
+target_link_libraries(vpx_ui
+    PUBLIC
+        vpx_rhi
+        vpx_core
+        Vulkan::Headers
+        volk
+    PRIVATE
+        glfw
+)
 target_compile_definitions(vpx_ui PUBLIC
     IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     VPX_IMGUI_DIR="${imgui_SOURCE_DIR}"
@@ -124,7 +131,14 @@ target_include_directories(vpx_renderer PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/include"
 )
-target_link_libraries(vpx_renderer PUBLIC vpx_rhi vpx_core vpx_ui vpx_assets)
+target_link_libraries(vpx_renderer
+    PUBLIC
+        vpx_rhi
+        vpx_core
+        vpx_assets
+    PRIVATE
+        meshoptimizer
+)
 
 add_dependencies(vpx_renderer vpx_shaders)
 target_compile_definitions(vpx_renderer PUBLIC

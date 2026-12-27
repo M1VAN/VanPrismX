@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -36,6 +37,7 @@ enum class ContextError : uint8_t {
 
 struct ContextCreateInfo {
     const core::Window* window = nullptr;
+    std::span<const char* const> requiredInstanceExtensions{};
     std::string_view appName = "VanPrismX Engine";
     bool enableValidationLayers = true;
     bool forceValidationInRelease = false;

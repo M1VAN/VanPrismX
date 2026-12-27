@@ -1,14 +1,18 @@
 #include "app/cli_options.h"
-#include "renderer/renderer.h"
-#include "core/platform/window.h"
 #include "core/logging.h"
+#include "core/platform/input_state.h"
 #include "core/platform/path.h"
+#include "core/platform/window.h"
 #include "core/threading/job_system.h"
+#include "renderer/renderer.h"
+#include "ui/imgui_layer.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #include <thread>
 
 #ifdef VPX_ASAN_ACTIVE
@@ -19,15 +23,141 @@ extern "C" const char* __asan_default_options() {
 }
 #endif
 
+namespace {
+
+struct LoopResult {
+    uint32_t renderedFrames = 0;
+    uint32_t failedFrames = 0;
+};
+
+void RecordImGuiOverlay(VkCommandBuffer cmd, void* userData) noexcept {
+    if (auto* imgui = static_cast<::vpx::ui::ImGuiLayer*>(userData)) {
+        imgui->Render(cmd);
+    }
+}
+
+void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGuiLayer& imgui) noexcept {
+    const auto stats = renderer.GetStats();
+    auto settings = renderer.GetSettings();
+
+    ::vpx::ui::CameraDiagnosticsInfo camInfo{
+        .mode = (settings.cameraMode == ::vpx::renderer::CameraMode::Orbit) ? 0 : 1,
+        .posX = stats.cameraPosition.x,
+        .posY = stats.cameraPosition.y,
+        .posZ = stats.cameraPosition.z,
+        .targetX = stats.cameraTarget.x,
+        .targetY = stats.cameraTarget.y,
+        .targetZ = stats.cameraTarget.z,
+        .moveSpeed = settings.cameraMoveSpeed,
+        .mouseSensitivity = settings.cameraSensitivity,
+        .requestReset = false
+    };
+
+    ::vpx::ui::CullingDiagnosticsInfo cullingInfo{
+        .totalMeshlets = stats.totalMeshlets,
+        .visibleMeshlets = stats.visibleMeshlets,
+        .frustumCulled = stats.frustumCulled,
+        .coneCulled = stats.coneCulled,
+        .phase1Occluded = stats.phase1Occluded,
+        .phase1Visible = stats.phase1Visible,
+        .phase2Rescued = stats.phase2Rescued,
+        .hizWidth = stats.hizWidth,
+        .hizHeight = stats.hizHeight,
+        .hizMipCount = stats.hizMipCount,
+        .historyValid = stats.historyValid,
+        .enableFrustum = settings.enableFrustum,
+        .enableCone = settings.enableCone,
+        .enableHiZ = settings.enableHiZ,
+        .enableTwoPhase = settings.enableTwoPhase,
+        .freezeCullingView = settings.freezeCullingView
+    };
+
+    ::vpx::ui::RenderDiagnosticsInfo renderInfo{
+        .debugMode = settings.debugMode,
+        .toneMapMode = settings.toneMapMode,
+        .exposureEV = settings.exposureEV,
+        .hizMipPreview = settings.hizMipPreview,
+        .hizMipCount = stats.hizMipCount
+    };
+
+    imgui.DrawDiagnostics(stats.frameTimeMs, stats.fps, stats.vramGB, stats.gpuName, &camInfo, &cullingInfo, &renderInfo);
+    imgui.EndFrame();
+
+    settings.debugMode = renderInfo.debugMode;
+    settings.toneMapMode = renderInfo.toneMapMode;
+    settings.exposureEV = renderInfo.exposureEV;
+    settings.hizMipPreview = renderInfo.hizMipPreview;
+    settings.enableFrustum = cullingInfo.enableFrustum;
+    settings.enableCone = cullingInfo.enableCone;
+    settings.enableHiZ = cullingInfo.enableHiZ;
+    settings.enableTwoPhase = cullingInfo.enableTwoPhase;
+    settings.freezeCullingView = cullingInfo.freezeCullingView;
+    settings.cameraMode = (camInfo.mode == 0) ? ::vpx::renderer::CameraMode::Orbit : ::vpx::renderer::CameraMode::Fly;
+    settings.cameraMoveSpeed = camInfo.moveSpeed;
+    settings.cameraSensitivity = camInfo.mouseSensitivity;
+    settings.requestCameraReset = camInfo.requestReset;
+
+    renderer.ApplySettings(settings);
+}
+
+LoopResult RunMainLoop(
+    ::vpx::core::Window& window,
+    ::vpx::renderer::Renderer& renderer,
+    ::vpx::ui::ImGuiLayer& imgui,
+    uint32_t smokeFrames
+) noexcept {
+    LoopResult result{};
+    const ::vpx::renderer::UiRecordCallback uiCallback{
+        .record = &RecordImGuiOverlay,
+        .userData = &imgui
+    };
+
+    while (!window.ShouldClose()) {
+        window.PollEvents();
+
+        if (window.IsMinimized()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            continue;
+        }
+
+        // Begin ImGui frame before polling input so io.MouseWheel & WantCapture* reflect this frame.
+        imgui.BeginFrame();
+        ::vpx::core::InputState input = window.PollInputState();
+        input.scrollDeltaY = imgui.GetMouseWheelDelta();
+        input.uiWantsMouse = imgui.WantCaptureMouse();
+        input.uiWantsKeyboard = imgui.WantCaptureKeyboard();
+
+        BuildDiagnosticsFrame(renderer, imgui);
+
+        auto drawResult = renderer.DrawFrame(input, uiCallback);
+        if (!drawResult.has_value()) {
+            ++result.failedFrames;
+            VPX_LOG_ERROR(App, "DrawFrame failed: {}", ::vpx::renderer::RendererErrorToString(drawResult.error()));
+            if (smokeFrames > 0) {
+                break;
+            }
+        } else if (drawResult.value()) {
+            ++result.renderedFrames;
+        }
+
+        ::vpx::core::FlushLogging();
+
+        if (smokeFrames > 0 && result.renderedFrames >= smokeFrames) {
+            break;
+        }
+    }
+
+    return result;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
-    // Establish Canonical Project Root & Working Directory
     const auto projectRoot = ::vpx::core::platform::FindProjectRoot();
     std::error_code ec;
     std::filesystem::current_path(projectRoot, ec);
 
-    // 1. Initialize Logging Subsystem First
     ::vpx::core::InitLogging("vanprismx.log");
-
     VPX_LOG_INFO(App, "==========================================");
     VPX_LOG_INFO(App, " Starting VanPrismX Engine v0.1.0 ");
     VPX_LOG_INFO(App, "==========================================");
@@ -44,23 +174,21 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // 2. Initialize Window
-    ::vpx::core::WindowCreateInfo windowInfo{
-        .width = 1280,
-        .height = 720,
-        .title = "VanPrismX Engine",
-        .vsync = true,
-        .resizable = true
-    };
+    auto platformRes = ::vpx::core::PlatformContext::Create();
+    if (!platformRes.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize platform: {}", ::vpx::core::WindowErrorToString(platformRes.error()));
+        ::vpx::core::ShutdownLogging();
+        return EXIT_FAILURE;
+    }
+    auto platform = std::move(platformRes.value());
 
     ::vpx::core::Window window;
-    if (!window.Init(windowInfo)) {
-        VPX_LOG_FATAL(App, "Failed to initialize application window");
+    if (auto winRes = window.Init(platform, {}); !winRes.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize window: {}", ::vpx::core::WindowErrorToString(winRes.error()));
         ::vpx::core::ShutdownLogging();
         return EXIT_FAILURE;
     }
 
-    // 2b. Initialize JobSystem (enkiTS work-stealing workers + pinned external I/O thread)
     auto jobSystemResult = ::vpx::core::JobSystem::Create();
     if (!jobSystemResult.has_value()) {
         VPX_LOG_FATAL(App, "Failed to initialize JobSystem");
@@ -70,9 +198,8 @@ int main(int argc, char** argv) {
     }
     auto jobSystem = std::move(jobSystemResult.value());
 
-    // 3. Initialize Renderer (Context, Swapchain & FrameManager)
     std::atomic<uint32_t> validationErrors{0};
-    ::vpx::renderer::RendererCreateInfo rendererInfo{
+    auto rendererResult = ::vpx::renderer::Renderer::Create({
         .window = &window,
         .jobSystem = jobSystem.get(),
         .appName = "VanPrismX Engine",
@@ -84,9 +211,7 @@ int main(int argc, char** argv) {
         .enableGpuAssistedValidation = cliOpts->gpuAv,
         .enableShaderPrintf = cliOpts->shaderPrintf,
         .validationErrorCounter = &validationErrors
-    };
-
-    auto rendererResult = ::vpx::renderer::Renderer::Create(rendererInfo);
+    });
     if (!rendererResult.has_value()) {
         VPX_LOG_FATAL(App, "Failed to initialize Renderer: {}", ::vpx::renderer::RendererErrorToString(rendererResult.error()));
         jobSystem.reset();
@@ -94,68 +219,54 @@ int main(int argc, char** argv) {
         ::vpx::core::ShutdownLogging();
         return EXIT_FAILURE;
     }
-
     auto renderer = std::move(rendererResult.value());
 
-    // Print GPU Diagnostics
-    const auto& gpuInfo = renderer->GetContext()->GetGpuInfo();
-    double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
-    VPX_LOG_INFO(App, "Vulkan Context active on GPU: {} ({:.2f} GB VRAM)", gpuInfo.name, vramGB);
+    auto imguiResult = ::vpx::ui::ImGuiLayer::Create({
+        .window = &window,
+        .context = renderer->GetContext(),
+        .swapchain = renderer->GetSwapchain(),
+        .enableDarkTheme = true,
+        .enableDocking = true,
+        .enableViewports = false
+    });
+    if (!imguiResult.has_value()) {
+        VPX_LOG_FATAL(App, "Failed to initialize ImGuiLayer: {}", ::vpx::ui::UiErrorToString(imguiResult.error()));
+        renderer->Shutdown();
+        renderer.reset();
+        jobSystem.reset();
+        window.Shutdown();
+        ::vpx::core::ShutdownLogging();
+        return EXIT_FAILURE;
+    }
+    auto imgui = std::move(imguiResult.value());
 
+    const auto& gpuInfo = renderer->GetContext()->GetGpuInfo();
+    const double vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
+    VPX_LOG_INFO(App, "Vulkan Context active on GPU: {} ({:.2f} GB VRAM)", gpuInfo.name, vramGB);
     VPX_LOG_INFO(App, "Entering main application loop...");
 
-    // 4. Main Rendering Loop
-    uint32_t renderedFrames = 0;
-    uint32_t failedFrames = 0;
-    while (!window.ShouldClose()) {
-        window.PollEvents();
+    const LoopResult loop = RunMainLoop(window, *renderer, *imgui, cliOpts->smokeFrames);
 
-        // Minimization Guard: Sleep 16ms to prevent 100% CPU spinning while minimized
-        if (window.IsMinimized()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            continue;
-        }
-
-        // Draw Frame
-        auto drawResult = renderer->DrawFrame();
-        if (!drawResult.has_value()) {
-            ++failedFrames;
-            VPX_LOG_ERROR(App, "DrawFrame failed: {}", ::vpx::renderer::RendererErrorToString(drawResult.error()));
-            if (cliOpts->smokeFrames > 0) {
-                break;
-            }
-        } else if (drawResult.value()) {
-            ++renderedFrames;
-        }
-
-        // Per frame log flush
-        ::vpx::core::FlushLogging();
-
-        if (cliOpts->smokeFrames > 0 && renderedFrames >= cliOpts->smokeFrames) {
-            break;
-        }
-    }
-
-    // 5. Clean Shutdown (Full teardown before reading validationErrors so vkDestroy* errors are counted)
     VPX_LOG_INFO(App, "Exiting main application loop...");
-
+    // Destroy ImGui BEFORE Renderer::Shutdown() so VkDevice is still alive for vkDestroyDescriptorPool
+    imgui.reset();
     renderer->Shutdown();
     renderer.reset();
     jobSystem.reset();
     window.Shutdown();
+    platform.Shutdown();
 
     const uint32_t totalValidationErrors = validationErrors.load(std::memory_order_relaxed);
     if (cliOpts->smokeFrames > 0) {
         VPX_LOG_INFO(App, "Smoke test finished: renderedFrames={}, failedFrames={}, validationErrors={}",
-                     renderedFrames, failedFrames, totalValidationErrors);
+                     loop.renderedFrames, loop.failedFrames, totalValidationErrors);
     }
 
     ::vpx::core::ShutdownLogging();
 
     if (cliOpts->smokeFrames > 0 &&
-        (failedFrames > 0 || renderedFrames < cliOpts->smokeFrames || totalValidationErrors > 0)) {
+        (loop.failedFrames > 0 || loop.renderedFrames < cliOpts->smokeFrames || totalValidationErrors > 0)) {
         return EXIT_FAILURE;
     }
-
     return EXIT_SUCCESS;
 }

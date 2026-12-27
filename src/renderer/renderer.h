@@ -8,7 +8,8 @@
 #include "rhi/vulkan/transfer_manager.h"
 #include "rhi/pipeline/bindless_heap.h"
 #include "rhi/pipeline/pipeline.h"
-#include "ui/imgui_layer.h"
+#include "core/platform/input_state.h"
+#include "renderer/renderer_diagnostics.h"
 #include "renderer/scene/camera.h"
 #include "renderer/scene/frame_uniforms.h"
 #include "renderer/scene/meshlet_model.h"
@@ -48,7 +49,6 @@ enum class RendererError : uint8_t {
     SwapchainCreationFailed,
     FrameManagerCreationFailed,
     PipelineCreationFailed,
-    UiCreationFailed,
     FrameBeginFailed,
     SubmitFailed,
 };
@@ -91,7 +91,15 @@ public:
     void Shutdown() noexcept;
 
     // Frame Execution Loop (Returns true = rendered, false = skipped/minimized)
-    [[nodiscard]] std::expected<bool, RendererError> DrawFrame() noexcept;
+    [[nodiscard]] std::expected<bool, RendererError> DrawFrame(
+        const core::InputState& input = {},
+        UiRecordCallback uiCallback = {}
+    ) noexcept;
+
+    // Diagnostics & Settings Bridge (decouples renderer from ui/)
+    [[nodiscard]] RendererStats GetStats() const noexcept;
+    [[nodiscard]] RendererSettings GetSettings() const noexcept;
+    void ApplySettings(const RendererSettings& settings) noexcept;
 
     // Non-blocking 4-stage async model load (I/O parse -> parallel meshlet bake -> DMA -> graphics acquire/swap)
     void RequestModelLoadAsync(const std::filesystem::path& gltfPath) noexcept;
@@ -116,9 +124,6 @@ public:
     [[nodiscard]] rhi::FrameManager* GetFrameManager() noexcept { return m_frameManager.get(); }
     [[nodiscard]] const rhi::FrameManager* GetFrameManager() const noexcept { return m_frameManager.get(); }
 
-    [[nodiscard]] ui::ImGuiLayer* GetImGuiLayer() noexcept { return m_imguiLayer.get(); }
-    [[nodiscard]] const ui::ImGuiLayer* GetImGuiLayer() const noexcept { return m_imguiLayer.get(); }
-
     // Camera Accessors
     [[nodiscard]] Camera& GetCamera() noexcept { return m_camera; }
     [[nodiscard]] const Camera& GetCamera() const noexcept { return m_camera; }
@@ -130,7 +135,6 @@ private:
     void HandleResize(uint32_t width, uint32_t height) noexcept;
 
     void UpdateTimings() noexcept;
-    void UpdateCameraAndUi(float deltaTime) noexcept;
 
     void RecordRenderPasses(
         VkCommandBuffer cmd,
@@ -141,7 +145,8 @@ private:
         uint32_t cullingFlags,
         bool runCulling,
         bool runTwoPhase,
-        bool buildEndOfFrameHiZ
+        bool buildEndOfFrameHiZ,
+        UiRecordCallback uiCallback
     ) noexcept;
 
     void InvalidateHiZHistory() noexcept {
@@ -164,7 +169,6 @@ private:
     std::unique_ptr<ResolvePass> m_resolvePass;
     std::unique_ptr<ToneMapPass> m_toneMapPass;
     std::unique_ptr<UiPass> m_uiPass;
-    std::unique_ptr<ui::ImGuiLayer> m_imguiLayer;
     TracyVkCtx m_tracyGpuCtx = nullptr;
     DfgLutAsset m_dfgLut;
 
