@@ -433,12 +433,14 @@ MeshletSceneBaker::BakeFromFile(
     std::vector<PrimitiveBakeResult> results(primCount);
 
     if (jobSystem != nullptr && primCount > 1) {
+        // Fan out per-meshlet optimization/bounds inside each primitive when primCount cannot saturate workers.
+        core::JobSystem* innerJs = (primCount < jobSystem->GetTaskThreadCount()) ? jobSystem : nullptr;
         jobSystem->ParallelFor(
             static_cast<uint32_t>(primCount),
             1u,
             [&](uint32_t start, uint32_t end, uint32_t) noexcept {
                 for (uint32_t i = start; i < end; ++i) {
-                    results[i] = BakeSinglePrimitive(primJobs[i], nullptr);
+                    results[i] = BakeSinglePrimitive(primJobs[i], innerJs);
                 }
             }
         );

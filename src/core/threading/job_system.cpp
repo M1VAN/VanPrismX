@@ -117,6 +117,7 @@ struct RawTaskSet final : enki::ITaskSet {
         , userData(ud) {}
 
     void ExecuteRange(enki::TaskSetPartition range, uint32_t threadNum) override {
+        VPX_PROFILE_ZONE_COLOR("JobSystem::TaskRange", ::vpx::profile_color::k_Compute);
         callback(range.start, range.end, threadNum, userData);
     }
 };
