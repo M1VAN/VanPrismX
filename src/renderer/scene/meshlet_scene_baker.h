@@ -50,8 +50,12 @@ struct MaterialTextureRef {
 
 struct BakedMeshletScene {
     MeshletData meshletData;
+    std::vector<uint32_t> rtIndices;       // 3 * totalTriangles, partitioned [0..opaqueTriangleCount*3) OPAQUE, rest MASK
+    std::vector<uint32_t> rtTriMaterials;  // (totalTriangles + 1) / 2 packed uint32_t (2 x uint16_t materialIndex per word)
     uint32_t opaqueMeshletCount = 0;
     uint32_t maskMeshletCount = 0;
+    uint32_t opaqueTriangleCount = 0;
+    uint32_t maskTriangleCount = 0;
     std::vector<GpuMaterial> materials;
     std::vector<BakedTexture> textures;
     std::vector<MaterialTextureRef> textureRefs;
@@ -59,6 +63,16 @@ struct BakedMeshletScene {
     float boundingRadius = 0.0f;
     std::string debugName;
 };
+
+// Shared helper to emit partitioned RT triangle indices and packed 2x16-bit material IDs from MeshletData.
+void BuildRtGeometryIndices(
+    const MeshletData& meshletData,
+    uint32_t opaqueMeshletCount,
+    std::vector<uint32_t>& outRtIndices,
+    std::vector<uint32_t>& outRtTriMaterials,
+    uint32_t& outOpaqueTris,
+    uint32_t& outMaskTris
+) noexcept;
 
 // Pure CPU, thread-safe glTF -> meshlet scene baker (no Vulkan/GPU dependencies).
 class MeshletSceneBaker final {

@@ -47,6 +47,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_tracyGpuCtx(std::exchange(other.m_tracyGpuCtx, nullptr))
     , m_dfgLut(std::move(other.m_dfgLut))
     , m_model(std::move(other.m_model))
+    , m_asManager(std::move(other.m_asManager))
     , m_modelStreamer(std::move(other.m_modelStreamer))
     , m_culler(std::move(other.m_culler))
     , m_hizHistory(other.m_hizHistory)
@@ -84,6 +85,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_tracyGpuCtx = std::exchange(other.m_tracyGpuCtx, nullptr);
         m_dfgLut = std::move(other.m_dfgLut);
         m_model = std::move(other.m_model);
+        m_asManager = std::move(other.m_asManager);
         m_modelStreamer = std::move(other.m_modelStreamer);
         m_culler = std::move(other.m_culler);
         m_hizHistory = other.m_hizHistory;
@@ -123,6 +125,7 @@ void Renderer::Shutdown() noexcept {
 
     // 3. Destroy GPU scene & target resources while VMA allocator is alive
     m_culler.reset();
+    m_asManager.reset();
     m_model.reset();
     if (m_modelStreamer) {
         m_modelStreamer->ClearGpuResources();
@@ -366,6 +369,17 @@ std::expected<void, RendererError> Renderer::InitScene(const RendererCreateInfo&
     m_model = std::move(modelRes->model);
     m_modelStreamer->EnqueueInitialAcquires(std::move(modelRes->receipt), std::move(modelRes->imageReceipt));
 
+    if (m_context->GetGpuInfo().rayTracing.rayQuerySupported) {
+        auto asRes = AccelerationStructureManager::Create(*m_context);
+        if (!asRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create AccelerationStructureManager: {}",
+                          AsManagerErrorToString(asRes.error()));
+            return std::unexpected(RendererError::InitializationFailed);
+        }
+        m_asManager = std::move(asRes.value());
+        m_asManager->RequestBlasBuild();
+    }
+
     m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
 
     const std::filesystem::path shaderDir(VPX_SHADER_DIR);
@@ -416,6 +430,9 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     VPX_VK_CHECK(semRes, "vkGetSemaphoreCounterValue (Deferred GC)");
     if (semRes == VK_SUCCESS) {
         m_modelStreamer->ReleaseRetiredModels(completedTimeline);
+        if (m_asManager) {
+            m_asManager->CollectGarbage(completedTimeline);
+        }
         if (m_bindlessHeap) {
             m_bindlessHeap->CollectGarbage(completedTimeline);
         }
@@ -424,6 +441,9 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     if (m_modelStreamer->PollCompletedSwap(m_frameManager->GetCurrentTimelineValue(), m_model)) {
         m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
         m_hizHistory.ResetForNewScene();
+        if (m_asManager) {
+            m_asManager->RequestBlasBuild();
+        }
         if (m_culler) {
             m_culler->GetSettings().freezeView = false;
         }
@@ -455,6 +475,18 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     }
 
     m_modelStreamer->RecordPendingAcquireBarriers(cmd);
+
+    if (m_asManager && m_model) {
+        m_asManager->RecordBuildsAndCompaction(
+            cmd,
+            currentFrameIndex,
+            m_frameManager->GetCurrentTimelineValue() + 1u,
+            completedTimeline,
+            *m_model,
+            glm::mat4(1.0f),
+            m_tracyGpuCtx
+        );
+    }
 
     const bool hizAvailable = (m_hizPass != nullptr && m_targets != nullptr && m_targets->IsHiZBindlessValid());
     const FrameHiZDecision hizDecision = m_hizHistory.EvaluateFrame(m_culler->GetSettings().freezeView, hizAvailable);

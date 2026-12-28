@@ -152,4 +152,36 @@ inline void CmdBufferBarrier(
     CmdBufferBarriers(cmd, { &barrier, 1u });
 }
 
+[[nodiscard]] constexpr VkMemoryBarrier2 MakeMemoryBarrier(
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask
+) noexcept {
+    return VkMemoryBarrier2{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .pNext = nullptr,
+        .srcStageMask = srcStageMask,
+        .srcAccessMask = srcAccessMask,
+        .dstStageMask = dstStageMask,
+        .dstAccessMask = dstAccessMask
+    };
+}
+
+inline void CmdMemoryBarrier(
+    VkCommandBuffer cmd,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask
+) noexcept {
+    const VkMemoryBarrier2 barrier = MakeMemoryBarrier(srcStageMask, srcAccessMask, dstStageMask, dstAccessMask);
+    const VkDependencyInfo dep{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .memoryBarrierCount = 1u,
+        .pMemoryBarriers = &barrier
+    };
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
 } // namespace vpx::rhi

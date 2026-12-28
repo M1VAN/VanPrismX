@@ -121,6 +121,12 @@ public:
     [[nodiscard]] VkDeviceAddress GetMaterialBufferAddress() const noexcept {
         return m_materialBuffer ? m_materialBuffer->GetDeviceAddress() : 0;
     }
+    [[nodiscard]] VkDeviceAddress GetRtIndexBufferAddress() const noexcept {
+        return m_rtIndexBuffer ? m_rtIndexBuffer->GetDeviceAddress() : 0;
+    }
+    [[nodiscard]] VkDeviceAddress GetRtTriMaterialBufferAddress() const noexcept {
+        return m_rtTriMaterialBuffer ? m_rtTriMaterialBuffer->GetDeviceAddress() : 0;
+    }
 
     // Geometry & Partition Counts
     [[nodiscard]] uint32_t GetTotalMeshlets() const noexcept { return m_totalMeshlets; }
@@ -128,6 +134,8 @@ public:
     [[nodiscard]] uint32_t GetMaskMeshletCount() const noexcept { return m_maskMeshletCount; }
     [[nodiscard]] uint32_t GetTotalVertices() const noexcept { return m_totalVertices; }
     [[nodiscard]] uint32_t GetTotalTriangles() const noexcept { return m_totalTriangles; }
+    [[nodiscard]] uint32_t GetOpaqueTriangleCount() const noexcept { return m_opaqueTriangleCount; }
+    [[nodiscard]] uint32_t GetMaskTriangleCount() const noexcept { return m_maskTriangleCount; }
     [[nodiscard]] uint32_t GetMaterialCount() const noexcept { return m_materialCount; }
 
     // Bounding Sphere & Automatic Camera Framing
@@ -156,7 +164,11 @@ private:
         const rhi::Context& context,
         rhi::TransferManager& transferManager,
         const MeshletData& data,
-        std::span<const GpuMaterial> materials
+        std::span<const GpuMaterial> materials,
+        std::span<const uint32_t> rtIndices = {},
+        std::span<const uint32_t> rtTriMaterials = {},
+        uint32_t opaqueTriangleCount = 0,
+        uint32_t maskTriangleCount = 0
     ) noexcept;
 
     const rhi::Context* m_context = nullptr;
@@ -168,6 +180,8 @@ private:
     std::unique_ptr<rhi::Buffer> m_meshletTrianglesBuffer;
     std::unique_ptr<rhi::Buffer> m_meshletBoundsBuffer;
     std::unique_ptr<rhi::Buffer> m_materialBuffer;
+    std::unique_ptr<rhi::Buffer> m_rtIndexBuffer;
+    std::unique_ptr<rhi::Buffer> m_rtTriMaterialBuffer;
 
     std::vector<OwnedTexture> m_textures;
 
@@ -176,6 +190,8 @@ private:
     uint32_t m_maskMeshletCount = 0;
     uint32_t m_totalVertices = 0;
     uint32_t m_totalTriangles = 0;
+    uint32_t m_opaqueTriangleCount = 0;
+    uint32_t m_maskTriangleCount = 0;
     uint32_t m_materialCount = 0;
 
     glm::vec3 m_boundingCenter{ 0.0f };
