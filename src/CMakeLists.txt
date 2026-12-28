@@ -119,6 +119,7 @@ add_library(vpx_renderer STATIC
     renderer/renderer.cpp
     renderer/scene/meshlet.cpp
     renderer/scene/camera.cpp
+    renderer/scene/acceleration_structure_manager.cpp
     renderer/scene/async_model_streamer.cpp
     renderer/scene/hiz_history_state.cpp
     renderer/scene/meshlet_scene_baker.cpp

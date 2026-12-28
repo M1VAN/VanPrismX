@@ -16,7 +16,8 @@ namespace {
 CreateDeviceStorageBuffer(
     const rhi::Context& context,
     size_t bytes,
-    std::string_view name
+    std::string_view name,
+    VkBufferUsageFlags extraUsage = 0
 ) noexcept {
     if (bytes == 0) {
         return std::unexpected(MeshletModelError::EmptyGeometry);
@@ -25,7 +26,7 @@ CreateDeviceStorageBuffer(
     auto res = rhi::Buffer::Create({
         .context = &context,
         .size = bytes,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | extraUsage,
         .memoryType = rhi::BufferMemoryType::DeviceLocal,
         .debugName = name
     });
@@ -60,12 +61,16 @@ MeshletModel::MeshletModel(MeshletModel&& other) noexcept
     , m_meshletTrianglesBuffer(std::move(other.m_meshletTrianglesBuffer))
     , m_meshletBoundsBuffer(std::move(other.m_meshletBoundsBuffer))
     , m_materialBuffer(std::move(other.m_materialBuffer))
+    , m_rtIndexBuffer(std::move(other.m_rtIndexBuffer))
+    , m_rtTriMaterialBuffer(std::move(other.m_rtTriMaterialBuffer))
     , m_textures(std::move(other.m_textures))
     , m_totalMeshlets(std::exchange(other.m_totalMeshlets, 0u))
     , m_opaqueMeshletCount(std::exchange(other.m_opaqueMeshletCount, 0u))
     , m_maskMeshletCount(std::exchange(other.m_maskMeshletCount, 0u))
     , m_totalVertices(std::exchange(other.m_totalVertices, 0u))
     , m_totalTriangles(std::exchange(other.m_totalTriangles, 0u))
+    , m_opaqueTriangleCount(std::exchange(other.m_opaqueTriangleCount, 0u))
+    , m_maskTriangleCount(std::exchange(other.m_maskTriangleCount, 0u))
     , m_materialCount(std::exchange(other.m_materialCount, 0u))
     , m_boundingCenter(std::exchange(other.m_boundingCenter, glm::vec3(0.0f)))
     , m_boundingRadius(std::exchange(other.m_boundingRadius, 0.0f))
@@ -82,12 +87,16 @@ MeshletModel& MeshletModel::operator=(MeshletModel&& other) noexcept {
         m_meshletTrianglesBuffer = std::move(other.m_meshletTrianglesBuffer);
         m_meshletBoundsBuffer = std::move(other.m_meshletBoundsBuffer);
         m_materialBuffer = std::move(other.m_materialBuffer);
+        m_rtIndexBuffer = std::move(other.m_rtIndexBuffer);
+        m_rtTriMaterialBuffer = std::move(other.m_rtTriMaterialBuffer);
         m_textures = std::move(other.m_textures);
         m_totalMeshlets = std::exchange(other.m_totalMeshlets, 0u);
         m_opaqueMeshletCount = std::exchange(other.m_opaqueMeshletCount, 0u);
         m_maskMeshletCount = std::exchange(other.m_maskMeshletCount, 0u);
         m_totalVertices = std::exchange(other.m_totalVertices, 0u);
         m_totalTriangles = std::exchange(other.m_totalTriangles, 0u);
+        m_opaqueTriangleCount = std::exchange(other.m_opaqueTriangleCount, 0u);
+        m_maskTriangleCount = std::exchange(other.m_maskTriangleCount, 0u);
         m_materialCount = std::exchange(other.m_materialCount, 0u);
         m_boundingCenter = std::exchange(other.m_boundingCenter, glm::vec3(0.0f));
         m_boundingRadius = std::exchange(other.m_boundingRadius, 0.0f);
@@ -98,6 +107,8 @@ MeshletModel& MeshletModel::operator=(MeshletModel&& other) noexcept {
 
 void MeshletModel::Destroy() noexcept {
     m_textures.clear();
+    m_rtTriMaterialBuffer.reset();
+    m_rtIndexBuffer.reset();
     m_materialBuffer.reset();
     m_vertexPositionBuffer.reset();
     m_vertexAttributeBuffer.reset();
@@ -110,6 +121,8 @@ void MeshletModel::Destroy() noexcept {
     m_maskMeshletCount = 0;
     m_totalVertices = 0;
     m_totalTriangles = 0;
+    m_opaqueTriangleCount = 0;
+    m_maskTriangleCount = 0;
     m_materialCount = 0;
     m_boundingCenter = glm::vec3(0.0f);
     m_boundingRadius = 0.0f;
@@ -168,7 +181,16 @@ MeshletModel::CreateFromBakedScene(
     }
     rhi::ImageTransferReceipt imgReceipt = std::move(imgReceiptRes.value());
 
-    auto receiptRes = model->UploadGpuBuffers(context, transferManager, baked.meshletData, resolvedMaterials);
+    auto receiptRes = model->UploadGpuBuffers(
+        context,
+        transferManager,
+        baked.meshletData,
+        resolvedMaterials,
+        baked.rtIndices,
+        baked.rtTriMaterials,
+        baked.opaqueTriangleCount,
+        baked.maskTriangleCount
+    );
     if (!receiptRes.has_value()) {
         if (imgReceipt.timelineValue > 0) {
             transferManager.WaitUntilComplete(imgReceipt.timelineValue);
@@ -263,7 +285,11 @@ MeshletModel::UploadGpuBuffers(
     const rhi::Context& context,
     rhi::TransferManager& transferManager,
     const MeshletData& data,
-    std::span<const GpuMaterial> materials
+    std::span<const GpuMaterial> materials,
+    std::span<const uint32_t> rtIndices,
+    std::span<const uint32_t> rtTriMaterials,
+    uint32_t opaqueTriangleCount,
+    uint32_t maskTriangleCount
 ) noexcept {
     VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadGpuBuffers", ::vpx::profile_color::k_GpuMesh);
 
@@ -288,6 +314,31 @@ MeshletModel::UploadGpuBuffers(
         m_boundingRadius = std::max(glm::length(maxBound - m_boundingCenter), 0.5f);
     }
 
+    const bool buildRt = context.GetGpuInfo().rayTracing.rayQuerySupported;
+    const VkBufferUsageFlags asInputFlag = buildRt
+        ? static_cast<VkBufferUsageFlags>(VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
+        : VkBufferUsageFlags{0};
+
+    std::vector<uint32_t> localRtIndices;
+    std::vector<uint32_t> localRtTriMaterials;
+    if (buildRt && totalTriangles > 0) {
+        if (rtIndices.empty() || rtTriMaterials.empty()) {
+            BuildRtGeometryIndices(
+                data,
+                m_opaqueMeshletCount,
+                localRtIndices,
+                localRtTriMaterials,
+                m_opaqueTriangleCount,
+                m_maskTriangleCount
+            );
+            rtIndices = localRtIndices;
+            rtTriMaterials = localRtTriMaterials;
+        } else {
+            m_opaqueTriangleCount = opaqueTriangleCount;
+            m_maskTriangleCount = maskTriangleCount;
+        }
+    }
+
     const size_t posBytes = data.positions.size() * sizeof(VertexPosition);
     const size_t attrBytes = data.attributes.size() * sizeof(VertexAttribute);
     const size_t meshletBytes = data.meshlets.size() * sizeof(Meshlet);
@@ -296,7 +347,7 @@ MeshletModel::UploadGpuBuffers(
     const size_t boundsBytes = data.bounds.size() * sizeof(MeshletBounds);
     const size_t materialBytes = materials.size() * sizeof(GpuMaterial);
 
-    if (auto res = CreateDeviceStorageBuffer(context, posBytes, "Meshlet_VertexPositionBuffer"); res) {
+    if (auto res = CreateDeviceStorageBuffer(context, posBytes, "Meshlet_VertexPositionBuffer", asInputFlag); res) {
         m_vertexPositionBuffer = std::move(*res);
     } else return std::unexpected(res.error());
 
@@ -324,15 +375,30 @@ MeshletModel::UploadGpuBuffers(
         m_materialBuffer = std::move(*res);
     } else return std::unexpected(res.error());
 
-    const std::array<rhi::BufferUploadDesc, 7> uploads = {{
-        { m_vertexPositionBuffer->GetHandle(),   std::as_bytes(std::span(data.positions)),        0 },
-        { m_vertexAttributeBuffer->GetHandle(),  std::as_bytes(std::span(data.attributes)),       0 },
-        { m_meshletBuffer->GetHandle(),          std::as_bytes(std::span(data.meshlets)),         0 },
-        { m_meshletVerticesBuffer->GetHandle(),  std::as_bytes(std::span(data.meshletVertices)),  0 },
-        { m_meshletTrianglesBuffer->GetHandle(), std::as_bytes(std::span(data.meshletTriangles)), 0 },
-        { m_meshletBoundsBuffer->GetHandle(),    std::as_bytes(std::span(data.bounds)),           0 },
-        { m_materialBuffer->GetHandle(),         std::as_bytes(materials),                        0 }
-    }};
+    std::vector<rhi::BufferUploadDesc> uploads;
+    uploads.reserve(9);
+    uploads.push_back({ m_vertexPositionBuffer->GetHandle(),   std::as_bytes(std::span(data.positions)),        0 });
+    uploads.push_back({ m_vertexAttributeBuffer->GetHandle(),  std::as_bytes(std::span(data.attributes)),       0 });
+    uploads.push_back({ m_meshletBuffer->GetHandle(),          std::as_bytes(std::span(data.meshlets)),         0 });
+    uploads.push_back({ m_meshletVerticesBuffer->GetHandle(),  std::as_bytes(std::span(data.meshletVertices)),  0 });
+    uploads.push_back({ m_meshletTrianglesBuffer->GetHandle(), std::as_bytes(std::span(data.meshletTriangles)), 0 });
+    uploads.push_back({ m_meshletBoundsBuffer->GetHandle(),    std::as_bytes(std::span(data.bounds)),           0 });
+    uploads.push_back({ m_materialBuffer->GetHandle(),         std::as_bytes(materials),                        0 });
+
+    if (buildRt && !rtIndices.empty() && !rtTriMaterials.empty()) {
+        if (auto res = CreateDeviceStorageBuffer(
+                context, rtIndices.size_bytes(), "Meshlet_RtIndexBuffer",
+                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR); res) {
+            m_rtIndexBuffer = std::move(*res);
+        } else return std::unexpected(res.error());
+
+        if (auto res = CreateDeviceStorageBuffer(context, rtTriMaterials.size_bytes(), "Meshlet_RtTriMaterialBuffer"); res) {
+            m_rtTriMaterialBuffer = std::move(*res);
+        } else return std::unexpected(res.error());
+
+        uploads.push_back({ m_rtIndexBuffer->GetHandle(),       std::as_bytes(rtIndices),      0 });
+        uploads.push_back({ m_rtTriMaterialBuffer->GetHandle(), std::as_bytes(rtTriMaterials), 0 });
+    }
 
     auto transferRes = transferManager.UploadBuffers(uploads);
     if (!transferRes.has_value()) {

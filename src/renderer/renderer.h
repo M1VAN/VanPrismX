@@ -9,6 +9,7 @@
 #include "renderer/passes/ui_pass.h"
 #include "renderer/passes/visibility_pass.h"
 #include "renderer/renderer_diagnostics.h"
+#include "renderer/scene/acceleration_structure_manager.h"
 #include "renderer/scene/async_model_streamer.h"
 #include "renderer/scene/camera.h"
 #include "renderer/scene/frame_uniforms.h"
@@ -165,6 +166,7 @@ private:
     DfgLutAsset m_dfgLut;
 
     std::unique_ptr<MeshletModel> m_model;
+    std::unique_ptr<AccelerationStructureManager> m_asManager;
     std::unique_ptr<AsyncModelStreamer> m_modelStreamer;
     std::unique_ptr<MeshletCuller> m_culler;
     HiZHistoryState m_hizHistory;

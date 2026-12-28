@@ -320,14 +320,22 @@ std::expected<uint64_t, TransferError> TransferManager::SubmitBatch(
                     .size = VK_WHOLE_SIZE
                 };
             } else {
+                VkPipelineStageFlags2 dstStage =
+                    VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+                    VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                VkAccessFlags2 dstAccess = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                if (m_context && m_context->GetGpuInfo().rayTracing.rayQuerySupported) {
+                    // VUID: AS builds read vertex/index inputs via SHADER_READ_BIT.
+                    dstStage |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+                    dstAccess |= VK_ACCESS_2_SHADER_READ_BIT;
+                }
                 dstBarriers[barrierCount++] = VkBufferMemoryBarrier2{
                     .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                     .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
                     .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                    .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
-                                    VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
-                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                    .dstStageMask = dstStage,
+                    .dstAccessMask = dstAccess,
                     .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .buffer = buf,
@@ -521,7 +529,17 @@ void TransferManager::RecordAcquireBarriers(
     }
 
     // Barrier: Uploaded device-local buffers, QFOT acquire (transfer -> graphics family),
-    // making released DMA writes visible to task/mesh/compute shader storage reads.
+    // making released DMA writes visible to task/mesh/compute shader storage (and AS build) reads.
+    VkPipelineStageFlags2 dstStage =
+        VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+        VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    VkAccessFlags2 dstAccess = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    if (m_context && m_context->GetGpuInfo().rayTracing.rayQuerySupported) {
+        dstStage |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        dstAccess |= VK_ACCESS_2_SHADER_READ_BIT;
+    }
+
     uint32_t barrierCount = 0;
     for (VkBuffer buf : buffers) {
         if (buf == VK_NULL_HANDLE) {
@@ -531,10 +549,8 @@ void TransferManager::RecordAcquireBarriers(
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
             .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
             .srcAccessMask = VK_ACCESS_2_NONE,
-            .dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
-                            VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+            .dstStageMask = dstStage,
+            .dstAccessMask = dstAccess,
             .srcQueueFamilyIndex = m_transferFamily,
             .dstQueueFamilyIndex = m_graphicsFamily,
             .buffer = buf,

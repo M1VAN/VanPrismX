@@ -416,6 +416,14 @@ MeshletSceneBaker::BakeFromFile(
         scene.meshletData = MeshletBuilder::CreateSphereMesh(1.0f, 48, 24);
         scene.opaqueMeshletCount = static_cast<uint32_t>(scene.meshletData.meshlets.size());
         scene.maskMeshletCount = 0;
+        BuildRtGeometryIndices(
+            scene.meshletData,
+            scene.opaqueMeshletCount,
+            scene.rtIndices,
+            scene.rtTriMaterials,
+            scene.opaqueTriangleCount,
+            scene.maskTriangleCount
+        );
         scene.boundingCenter = glm::vec3(0.0f);
         scene.boundingRadius = 1.0f;
         return scene;
@@ -547,6 +555,15 @@ MeshletSceneBaker::BakeFromFile(
         }
     }
 
+    BuildRtGeometryIndices(
+        scene.meshletData,
+        scene.opaqueMeshletCount,
+        scene.rtIndices,
+        scene.rtTriMaterials,
+        scene.opaqueTriangleCount,
+        scene.maskTriangleCount
+    );
+
     scene.boundingCenter = (globalMin + globalMax) * 0.5f;
     scene.boundingRadius = std::max(glm::length(globalMax - scene.boundingCenter), 0.5f);
 
@@ -554,6 +571,54 @@ MeshletSceneBaker::BakeFromFile(
                  scene.debugName, primCount, totalMeshlets, opaqueMeshlets, maskMeshlets,
                  totalVertices, scene.materials.size(), scene.textures.size());
     return scene;
+}
+
+void BuildRtGeometryIndices(
+    const MeshletData& meshletData,
+    uint32_t opaqueMeshletCount,
+    std::vector<uint32_t>& outRtIndices,
+    std::vector<uint32_t>& outRtTriMaterials,
+    uint32_t& outOpaqueTris,
+    uint32_t& outMaskTris
+) noexcept {
+    outOpaqueTris = 0;
+    outMaskTris = 0;
+    const uint32_t totalMeshlets = static_cast<uint32_t>(meshletData.meshlets.size());
+    const uint32_t clampedOpaque = std::min(opaqueMeshletCount, totalMeshlets);
+
+    for (uint32_t i = 0; i < clampedOpaque; ++i) {
+        outOpaqueTris += meshletData.meshlets[i].GetTriangleCount();
+    }
+    for (uint32_t i = clampedOpaque; i < totalMeshlets; ++i) {
+        outMaskTris += meshletData.meshlets[i].GetTriangleCount();
+    }
+
+    const uint32_t totalTris = outOpaqueTris + outMaskTris;
+    outRtIndices.resize(static_cast<size_t>(totalTris) * 3u);
+    outRtTriMaterials.assign((static_cast<size_t>(totalTris) + 1u) / 2u, 0u);
+
+    uint32_t triCursor = 0;
+    for (uint32_t i = 0; i < totalMeshlets; ++i) {
+        const Meshlet& m = meshletData.meshlets[i];
+        const uint32_t triCount = m.GetTriangleCount();
+        const uint32_t matIdx = m.GetMaterialIndex() & 0xFFFFu;
+        for (uint32_t t = 0; t < triCount; ++t) {
+            const uint32_t microBase = m.triangleOffset + t * 3u;
+            const uint32_t g0 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 0u]];
+            const uint32_t g1 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 1u]];
+            const uint32_t g2 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 2u]];
+
+            const size_t dst = static_cast<size_t>(triCursor) * 3u;
+            outRtIndices[dst + 0u] = g0;
+            outRtIndices[dst + 1u] = g1;
+            outRtIndices[dst + 2u] = g2;
+
+            const size_t wordIdx = static_cast<size_t>(triCursor) >> 1u;
+            const uint32_t shift = (triCursor & 1u) * 16u;
+            outRtTriMaterials[wordIdx] |= (matIdx << shift);
+            ++triCursor;
+        }
+    }
 }
 
 } // namespace vpx::renderer
