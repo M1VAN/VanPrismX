@@ -41,7 +41,8 @@ Context::Context(Context&& other) noexcept
     , m_transferQueue(other.m_transferQueue)
     , m_validation(std::move(other.m_validation))
     , m_externalValidationErrorCounter(other.m_externalValidationErrorCounter)
-    , m_headless(other.m_headless) {
+    , m_headless(other.m_headless)
+    , m_enableRayTracing(other.m_enableRayTracing) {
 
     other.m_instance = VK_NULL_HANDLE;
     other.m_surface = VK_NULL_HANDLE;
@@ -55,6 +56,7 @@ Context::Context(Context&& other) noexcept
     other.m_queueFamilies = {};
     other.m_externalValidationErrorCounter = nullptr;
     other.m_headless = false;
+    other.m_enableRayTracing = true;
 }
 
 Context& Context::operator=(Context&& other) noexcept {
@@ -75,6 +77,7 @@ Context& Context::operator=(Context&& other) noexcept {
         m_validation = std::move(other.m_validation);
         m_externalValidationErrorCounter = other.m_externalValidationErrorCounter;
         m_headless = other.m_headless;
+        m_enableRayTracing = other.m_enableRayTracing;
 
         other.m_instance = VK_NULL_HANDLE;
         other.m_surface = VK_NULL_HANDLE;
@@ -88,6 +91,7 @@ Context& Context::operator=(Context&& other) noexcept {
         other.m_queueFamilies = {};
         other.m_externalValidationErrorCounter = nullptr;
         other.m_headless = false;
+        other.m_enableRayTracing = true;
     }
     return *this;
 }
@@ -109,6 +113,7 @@ Context::Create(const ContextCreateInfo& info) noexcept {
 std::expected<void, ContextError> Context::InitInternal(const ContextCreateInfo& info) noexcept {
     VPX_PROFILE_ZONE_COLOR("Context::InitInternal", ::vpx::profile_color::k_Pipeline);
     m_headless = (info.window == nullptr);
+    m_enableRayTracing = info.enableRayTracing;
     m_externalValidationErrorCounter = info.validationErrorCounter;
     if (volkInitialize() != VK_SUCCESS) {
         VPX_LOG_FATAL(RHI, "Failed to initialize volk Vulkan meta-loader!");
@@ -193,7 +198,7 @@ bool Context::CreateSurface(const core::Window& window) noexcept {
 }
 
 bool Context::SelectPhysicalDevice() noexcept {
-    auto selected = rhi::SelectPhysicalDevice(m_instance, m_surface, m_headless);
+    auto selected = rhi::SelectPhysicalDevice(m_instance, m_surface, m_headless, m_enableRayTracing);
     if (!selected.has_value()) {
         return false;
     }
@@ -224,7 +229,8 @@ bool Context::CreateLogicalDevice() noexcept {
     }
 
     RequiredDeviceFeatureChain featureChain = BuildEnabledDeviceFeatureChain(m_gpuInfo);
-    const std::vector<const char*> deviceExtensions = GetRequiredDeviceExtensions(m_headless);
+    std::vector<const char*> deviceExtensions = GetRequiredDeviceExtensions(m_headless);
+    AppendOptionalDeviceExtensions(m_gpuInfo, deviceExtensions);
 
     VkDeviceCreateInfo deviceCreateInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,

@@ -42,6 +42,7 @@ add_library(vpx_rhi STATIC
     rhi/pipeline/bindless_slot_allocator.cpp
     rhi/pipeline/bindless_heap.cpp
     rhi/resources/buffer.cpp
+    rhi/resources/acceleration_structure.cpp
     rhi/resources/image.cpp
     rhi/resources/sampler.cpp
 )

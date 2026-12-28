@@ -212,6 +212,7 @@ std::expected<void, RendererError> Renderer::InitRhi(const RendererCreateInfo& i
         .enableSyncValidation = info.enableSyncValidation,
         .enableGpuAssistedValidation = info.enableGpuAssistedValidation,
         .enableShaderPrintf = info.enableShaderPrintf,
+        .enableRayTracing = info.enableRayTracing,
         .validationErrorCounter = info.validationErrorCounter
     });
     if (!contextRes.has_value()) {

@@ -39,6 +39,7 @@ struct BufferCreateInfo {
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     BufferMemoryType memoryType = BufferMemoryType::DeviceLocal;
     std::string_view debugName = "VulkanBuffer";
+    VkDeviceSize minAlignment = 0; // > 0 uses vmaCreateBufferWithAlignment (e.g. 128/256 B RT scratch/AS backing)
 };
 
 class Buffer final {

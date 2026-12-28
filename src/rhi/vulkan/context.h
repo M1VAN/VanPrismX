@@ -45,6 +45,7 @@ struct ContextCreateInfo {
     bool enableSyncValidation = false;
     bool enableGpuAssistedValidation = false;
     bool enableShaderPrintf = false;
+    bool enableRayTracing = true;
     std::atomic<uint32_t>* validationErrorCounter = nullptr;
 };
 
@@ -58,6 +59,16 @@ struct QueueFamilyIndices {
         return graphics.has_value() && present.has_value() &&
                compute.has_value() && transfer.has_value();
     }
+};
+
+struct GpuRayTracingInfo {
+    uint64_t maxGeometryCount = 0;
+    uint64_t maxInstanceCount = 0;
+    uint64_t maxPrimitiveCount = 0;
+    uint32_t minScratchOffsetAlignment = 256u;  // Overridden from VkPhysicalDeviceAccelerationStructurePropertiesKHR
+    bool rayQuerySupported = false;             // AS + DeferredHostOps + RayQuery all enabled
+    bool maintenance1Supported = false;         // VK_KHR_ray_tracing_maintenance1
+    bool positionFetchSupported = false;        // VK_KHR_ray_tracing_position_fetch
 };
 
 struct GpuDeviceInfo {
@@ -75,6 +86,7 @@ struct GpuDeviceInfo {
     bool samplerFilterMinmax{false};
     bool r32FloatFilterMinmax{false};
     bool quadOperationsInAllStages{false};
+    GpuRayTracingInfo rayTracing{};
 };
 
 class Context final {
@@ -155,6 +167,7 @@ private:
     std::atomic<uint32_t>* m_externalValidationErrorCounter = nullptr;
     mutable std::mutex m_sharedQueueMutex;
     bool m_headless = false;
+    bool m_enableRayTracing = true;
 };
 
 } // End of namespace vpx::rhi

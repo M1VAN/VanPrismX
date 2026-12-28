@@ -210,6 +210,7 @@ int main(int argc, char** argv) {
         .enableSyncValidation = cliOpts->syncVal,
         .enableGpuAssistedValidation = cliOpts->gpuAv,
         .enableShaderPrintf = cliOpts->shaderPrintf,
+        .enableRayTracing = !cliOpts->disableRt,
         .validationErrorCounter = &validationErrors
     });
     if (!rendererResult.has_value()) {
