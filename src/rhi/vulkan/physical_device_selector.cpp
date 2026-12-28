@@ -4,7 +4,8 @@
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
-#include <cstring>
+#include <span>
+#include <string_view>
 #include <vector>
 
 namespace vpx::rhi {
@@ -68,31 +69,41 @@ namespace {
     return indices;
 }
 
-[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device, bool headless) noexcept {
+[[nodiscard]] bool HasExtension(std::span<const VkExtensionProperties> available, std::string_view name) noexcept {
+    for (const auto& ext : available) {
+        if (std::string_view(ext.extensionName) == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] std::vector<VkExtensionProperties> EnumerateDeviceExtensions(VkPhysicalDevice device) noexcept {
     uint32_t extCount = 0;
     VkResult countRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
     VPX_VK_CHECK(countRes, "vkEnumerateDeviceExtensionProperties (count)");
     if (countRes != VK_SUCCESS || extCount == 0) {
-        return false;
+        return {};
     }
 
     std::vector<VkExtensionProperties> available(extCount);
     VkResult listRes = vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, available.data());
     VPX_VK_CHECK(listRes, "vkEnumerateDeviceExtensionProperties (list)");
     if (listRes != VK_SUCCESS) {
+        return {};
+    }
+    return available;
+}
+
+[[nodiscard]] bool SupportsRequiredDeviceExtensions(VkPhysicalDevice device, bool headless) noexcept {
+    const std::vector<VkExtensionProperties> available = EnumerateDeviceExtensions(device);
+    if (available.empty()) {
         return false;
     }
 
     const std::vector<const char*> requiredExts = GetRequiredDeviceExtensions(headless);
     for (const char* req : requiredExts) {
-        bool found = false;
-        for (const auto& ext : available) {
-            if (std::strcmp(ext.extensionName, req) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (!HasExtension(available, req)) {
             return false;
         }
     }
@@ -144,7 +155,72 @@ namespace {
            meshFeatures.meshShader == VK_TRUE;
 }
 
-[[nodiscard]] GpuDeviceInfo QueryGpuDeviceInfo(VkPhysicalDevice physicalDevice) noexcept {
+[[nodiscard]] GpuRayTracingInfo QueryRayTracingInfo(VkPhysicalDevice physicalDevice, bool enableRayTracing) noexcept {
+    GpuRayTracingInfo rtInfo{};
+    if (!enableRayTracing) {
+        return rtInfo;
+    }
+
+    const std::vector<VkExtensionProperties> available = EnumerateDeviceExtensions(physicalDevice);
+    const bool hasBaselineExts =
+        HasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        HasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+        HasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    if (!hasBaselineExts) {
+        return rtInfo;
+    }
+
+    const bool hasMaint1Ext = HasExtension(available, VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME);
+    const bool hasPosFetchExt = HasExtension(available, VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME);
+
+    VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR posFetchFeats{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
+        .pNext = nullptr
+    };
+    VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR maint1Feats{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MAINTENANCE_1_FEATURES_KHR,
+        .pNext = hasPosFetchExt ? &posFetchFeats : nullptr
+    };
+    VkPhysicalDeviceRayQueryFeaturesKHR rqFeats{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+        .pNext = hasMaint1Ext ? static_cast<void*>(&maint1Feats)
+               : hasPosFetchExt ? static_cast<void*>(&posFetchFeats) : nullptr
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeats{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+        .pNext = &rqFeats
+    };
+    VkPhysicalDeviceFeatures2 rtFeatures2{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &asFeats
+    };
+    vkGetPhysicalDeviceFeatures2(physicalDevice, &rtFeatures2);
+
+    if (asFeats.accelerationStructure != VK_TRUE || rqFeats.rayQuery != VK_TRUE) {
+        return rtInfo;
+    }
+
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+        .pNext = nullptr
+    };
+    VkPhysicalDeviceProperties2 rtProps2{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &asProps
+    };
+    vkGetPhysicalDeviceProperties2(physicalDevice, &rtProps2);
+
+    rtInfo.rayQuerySupported = true;
+    rtInfo.maintenance1Supported = hasMaint1Ext && (maint1Feats.rayTracingMaintenance1 == VK_TRUE);
+    rtInfo.positionFetchSupported = hasPosFetchExt && (posFetchFeats.rayTracingPositionFetch == VK_TRUE);
+    rtInfo.minScratchOffsetAlignment = std::max(128u, asProps.minAccelerationStructureScratchOffsetAlignment);
+    rtInfo.maxGeometryCount = asProps.maxGeometryCount;
+    rtInfo.maxInstanceCount = asProps.maxInstanceCount;
+    rtInfo.maxPrimitiveCount = asProps.maxPrimitiveCount;
+    return rtInfo;
+}
+
+[[nodiscard]] GpuDeviceInfo QueryGpuDeviceInfo(VkPhysicalDevice physicalDevice, bool enableRayTracing) noexcept {
     VkPhysicalDeviceSubgroupProperties subgroupProps{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
         .pNext = nullptr
@@ -233,14 +309,29 @@ namespace {
         .textureCompressionBC = (features2.features.textureCompressionBC == VK_TRUE),
         .samplerFilterMinmax = hasSamplerFilterMinmax,
         .r32FloatFilterMinmax = hasR32FloatMinmax,
-        .quadOperationsInAllStages = hasQuadAllStages
+        .quadOperationsInAllStages = hasQuadAllStages,
+        .rayTracing = QueryRayTracingInfo(physicalDevice, enableRayTracing)
     };
 }
 
 } // namespace
 
 void* RequiredDeviceFeatureChain::LinkChain() noexcept {
-    meshShader.pNext = nullptr;
+    void* tail = nullptr;
+    if (enableRayQuery) {
+        if (enableRtPositionFetch) {
+            rtPositionFetch.pNext = tail;
+            tail = &rtPositionFetch;
+        }
+        if (enableRtMaintenance1) {
+            rtMaintenance1.pNext = tail;
+            tail = &rtMaintenance1;
+        }
+        rayQuery.pNext = tail;
+        accelStruct.pNext = &rayQuery;
+        tail = &accelStruct;
+    }
+    meshShader.pNext = tail;
     features13.pNext = &meshShader;
     features12.pNext = &features13;
     return &features12;
@@ -257,8 +348,52 @@ std::vector<const char*> GetRequiredDeviceExtensions(bool headless) noexcept {
     return exts;
 }
 
+void AppendOptionalDeviceExtensions(const GpuDeviceInfo& gpuInfo, std::vector<const char*>& outExtensions) noexcept {
+    if (!gpuInfo.rayTracing.rayQuerySupported) {
+        return;
+    }
+    outExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    outExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    outExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    if (gpuInfo.rayTracing.maintenance1Supported) {
+        outExtensions.push_back(VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME);
+    }
+    if (gpuInfo.rayTracing.positionFetchSupported) {
+        outExtensions.push_back(VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME);
+    }
+}
+
 RequiredDeviceFeatureChain BuildEnabledDeviceFeatureChain(const GpuDeviceInfo& gpuInfo) noexcept {
     RequiredDeviceFeatureChain chain{};
+    if (gpuInfo.rayTracing.rayQuerySupported) {
+        chain.enableRayQuery = true;
+        chain.accelStruct = VkPhysicalDeviceAccelerationStructureFeaturesKHR{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+            .pNext = nullptr,
+            .accelerationStructure = VK_TRUE
+        };
+        chain.rayQuery = VkPhysicalDeviceRayQueryFeaturesKHR{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+            .pNext = nullptr,
+            .rayQuery = VK_TRUE
+        };
+        if (gpuInfo.rayTracing.maintenance1Supported) {
+            chain.enableRtMaintenance1 = true;
+            chain.rtMaintenance1 = VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MAINTENANCE_1_FEATURES_KHR,
+                .pNext = nullptr,
+                .rayTracingMaintenance1 = VK_TRUE
+            };
+        }
+        if (gpuInfo.rayTracing.positionFetchSupported) {
+            chain.enableRtPositionFetch = true;
+            chain.rtPositionFetch = VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
+                .pNext = nullptr,
+                .rayTracingPositionFetch = VK_TRUE
+            };
+        }
+    }
     chain.meshShader = VkPhysicalDeviceMeshShaderFeaturesEXT{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT,
         .pNext = nullptr,
@@ -302,7 +437,8 @@ RequiredDeviceFeatureChain BuildEnabledDeviceFeatureChain(const GpuDeviceInfo& g
 std::expected<SelectedPhysicalDevice, ContextError> SelectPhysicalDevice(
     VkInstance instance,
     VkSurfaceKHR surface,
-    bool headless
+    bool headless,
+    bool enableRayTracing
 ) noexcept {
     uint32_t deviceCount = 0;
     VkResult countRes = vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
@@ -362,7 +498,7 @@ std::expected<SelectedPhysicalDevice, ContextError> SelectPhysicalDevice(
     SelectedPhysicalDevice result{
         .physicalDevice = selectedDevice,
         .queueFamilies = selectedIndices,
-        .gpuInfo = QueryGpuDeviceInfo(selectedDevice)
+        .gpuInfo = QueryGpuDeviceInfo(selectedDevice, enableRayTracing)
     };
 
     const double vramGB = static_cast<double>(result.gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
@@ -380,6 +516,17 @@ std::expected<SelectedPhysicalDevice, ContextError> SelectPhysicalDevice(
         result.gpuInfo.quadOperationsInAllStages ? "ON" : "OFF",
         result.gpuInfo.maxMeshWorkGroupCountX
     );
+    if (result.gpuInfo.rayTracing.rayQuerySupported) {
+        VPX_LOG_INFO(
+            RHI,
+            "RT: ON (scratchAlign={}B, maint1={}, posFetch={})",
+            result.gpuInfo.rayTracing.minScratchOffsetAlignment,
+            result.gpuInfo.rayTracing.maintenance1Supported ? "ON" : "OFF",
+            result.gpuInfo.rayTracing.positionFetchSupported ? "ON" : "OFF"
+        );
+    } else {
+        VPX_LOG_INFO(RHI, "RT: OFF");
+    }
 
     return result;
 }

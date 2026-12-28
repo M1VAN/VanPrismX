@@ -22,6 +22,7 @@ TEST(CliOptionsTest, DefaultArgsReturnZeroedOptions) {
     EXPECT_FALSE(opts->syncVal);
     EXPECT_FALSE(opts->gpuAv);
     EXPECT_FALSE(opts->shaderPrintf);
+    EXPECT_FALSE(opts->disableRt);
 }
 
 TEST(CliOptionsTest, ParsesAllValidFlags) {
@@ -31,7 +32,8 @@ TEST(CliOptionsTest, ParsesAllValidFlags) {
         "--require-validation",
         "--sync-val",
         "--gpu-av",
-        "--shader-printf"
+        "--shader-printf",
+        "--disable-rt"
     });
     ASSERT_TRUE(opts.has_value());
     EXPECT_EQ(opts->smokeFrames, 5u);
@@ -39,6 +41,7 @@ TEST(CliOptionsTest, ParsesAllValidFlags) {
     EXPECT_TRUE(opts->syncVal);
     EXPECT_TRUE(opts->gpuAv);
     EXPECT_TRUE(opts->shaderPrintf);
+    EXPECT_TRUE(opts->disableRt);
 }
 
 TEST(CliOptionsTest, RejectsInvalidSmokeFramesValues) {

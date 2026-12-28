@@ -1,11 +1,13 @@
 #include "rhi/resources/buffer.h"
 
+#include "core/assert.h"
 #include "core/logging.h"
 #include "core/profiler.h"
 #include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <string>
 
@@ -138,17 +140,30 @@ std::expected<void, BufferError> Buffer::InitInternal(const BufferCreateInfo& in
     };
 
     // 4. Allocate Buffer via VMA
-    VkResult res = vmaCreateBuffer(
-        m_context->GetAllocator(),
-        &bufferInfo,
-        &allocInfo,
-        &m_buffer,
-        &m_allocation,
-        &m_allocationInfo
-    );
-    VPX_VK_CHECK(res, "vmaCreateBuffer");
+    VPX_ASSERT(info.minAlignment == 0u || std::has_single_bit(info.minAlignment),
+               "Buffer '{}' minAlignment ({}) must be 0 or a power of 2", info.debugName, info.minAlignment);
+    const char* allocFuncName = (info.minAlignment > 0u) ? "vmaCreateBufferWithAlignment" : "vmaCreateBuffer";
+    VkResult res = (info.minAlignment > 0u)
+        ? vmaCreateBufferWithAlignment(
+              m_context->GetAllocator(),
+              &bufferInfo,
+              &allocInfo,
+              info.minAlignment,
+              &m_buffer,
+              &m_allocation,
+              &m_allocationInfo
+          )
+        : vmaCreateBuffer(
+              m_context->GetAllocator(),
+              &bufferInfo,
+              &allocInfo,
+              &m_buffer,
+              &m_allocation,
+              &m_allocationInfo
+          );
+    VPX_VK_CHECK(res, allocFuncName);
     if (res != VK_SUCCESS) {
-        VPX_LOG_ERROR(RHI, "vmaCreateBuffer failed for '{}' (Size: {} bytes)", info.debugName, m_size);
+        VPX_LOG_ERROR(RHI, "{} failed for '{}' (Size: {} bytes)", allocFuncName, info.debugName, m_size);
         return std::unexpected(BufferError::AllocationFailed);
     }
 

@@ -16,6 +16,7 @@ struct CliOptions {
     bool syncVal = false;
     bool gpuAv = false;
     bool shaderPrintf = false;
+    bool disableRt = false;
 };
 
 [[nodiscard]] std::expected<CliOptions, CliParseError> ParseCliArgs(int argc, const char* const* argv) noexcept;
