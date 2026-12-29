@@ -46,6 +46,18 @@ public float3 GetHiZPhaseDebugColor(uint isPhase2) {
     return (isPhase2 != 0u) ? float3(0.95, 0.15, 0.85) : float3(0.15, 0.85, 0.25);
 }
 
+// Heatmap ramp for RT MASK Proceed() iteration count (normalizedIters = saturate(iters / 16.0)).
+public float3 GetProceedHeatmapColor(float normalizedIters) {
+    float t = saturate(normalizedIters);
+    float3 c0 = float3(0.05, 0.15, 0.55); // 0 iters: dark blue
+    float3 c1 = float3(0.05, 0.85, 0.35); // ~4 iters: green
+    float3 c2 = float3(0.95, 0.85, 0.10); // ~8 iters: yellow
+    float3 c3 = float3(0.95, 0.12, 0.05); // 16+ iters: bright red
+    if (t < 0.25) return lerp(c0, c1, t * 4.0);
+    if (t < 0.50) return lerp(c1, c2, (t - 0.25) * 4.0);
+    return lerp(c2, c3, (t - 0.50) * 2.0);
+}
+
 // Evaluates material-stage debug modes (2: Normals, 4: Albedo, 5: ORM, 6: Mip-LOD, 7: Tangent).
 public bool TryEvaluateMaterialDebugMode(
     uint debugMode,

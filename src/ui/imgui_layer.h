@@ -64,11 +64,22 @@ struct CullingDiagnosticsInfo {
 };
 
 struct RenderDiagnosticsInfo {
-    uint32_t debugMode = 0;   // 0..8 existing, 9: Hi-Z Mip Preview, 10: Hi-Z Two-Phase Color
+    uint32_t debugMode = 0;   // 0..8 PBR, 9..10 Hi-Z, 11 RT Shadow Mask, 15 RT MASK Heatmap
     uint32_t toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float exposureEV = 0.0f;  // [-4.0, +4.0]
     int32_t hizMipPreview = -1; // -1: off, [0 .. hizMipCount - 1]: inspected mip level
     uint32_t hizMipCount = 0;
+};
+
+struct RtDiagnosticsInfo {
+    uint64_t blasUncompactedBytes = 0;
+    uint64_t blasCompactedBytes = 0;
+    float sunDiskAngleDeg = 0.0f;
+    float terminatorFixStrength = 0.5f;
+    bool rtSupported = false;
+    bool blasCompacted = false;
+    bool enableRtShadows = true;
+    bool enableTerminatorFix = true;
 };
 
 class ImGuiLayer final {
@@ -113,7 +124,8 @@ public:
         std::string_view gpuName,
         CameraDiagnosticsInfo* cameraInfo = nullptr,
         CullingDiagnosticsInfo* cullingInfo = nullptr,
-        RenderDiagnosticsInfo* renderInfo = nullptr
+        RenderDiagnosticsInfo* renderInfo = nullptr,
+        RtDiagnosticsInfo* rtInfo = nullptr
     ) noexcept;
 
 private:

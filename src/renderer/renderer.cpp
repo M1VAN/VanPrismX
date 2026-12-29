@@ -57,6 +57,10 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_exposureEV(other.m_exposureEV)
     , m_hizMipPreview(other.m_hizMipPreview)
     , m_frameCounter(std::exchange(other.m_frameCounter, 0u))
+    , m_sunDiskAngleDeg(other.m_sunDiskAngleDeg)
+    , m_terminatorFixStrength(other.m_terminatorFixStrength)
+    , m_enableRtShadows(other.m_enableRtShadows)
+    , m_enableTerminatorFix(other.m_enableTerminatorFix)
     , m_clearColor(other.m_clearColor)
     , m_resized(std::exchange(other.m_resized, false))
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -97,6 +101,10 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_exposureEV = other.m_exposureEV;
         m_hizMipPreview = other.m_hizMipPreview;
         m_frameCounter = std::exchange(other.m_frameCounter, 0u);
+        m_sunDiskAngleDeg = other.m_sunDiskAngleDeg;
+        m_terminatorFixStrength = other.m_terminatorFixStrength;
+        m_enableRtShadows = other.m_enableRtShadows;
+        m_enableTerminatorFix = other.m_enableTerminatorFix;
         m_clearColor = other.m_clearColor;
         m_resized = std::exchange(other.m_resized, false);
         m_lastFrameTime = other.m_lastFrameTime;
@@ -514,8 +522,17 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     const size_t frameSlotOffset = static_cast<size_t>(currentFrameIndex) * k_FrameUniformsSlotStride;
     const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
     uint32_t rtFlags = 0u;
-    if (m_shadowRayPass) {
-        rtFlags |= k_RtFlagEnableShadows | k_RtFlagEnableTerminatorFix;
+    if (m_shadowRayPass && m_enableRtShadows) {
+        rtFlags |= k_RtFlagEnableShadows;
+        if (m_sunDiskAngleDeg > 0.0f) {
+            rtFlags |= k_RtFlagEnableSoftSun;
+        }
+        if (m_enableTerminatorFix) {
+            rtFlags |= k_RtFlagEnableTerminatorFix;
+        }
+        if (m_debugMode == 15u) {
+            rtFlags |= k_RtFlagDebugMaskHeatmap;
+        }
     }
     const GpuFrameUniforms frameUniforms = m_hizHistory.BuildFrameUniforms(FrameUniformsBuildInfo{
         .camera = &m_camera,
@@ -525,7 +542,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         .frameIndex = currentFrameIndex,
         .rtFrameCounter = m_frameCounter++,
         .rtFlags = rtFlags,
-        .sunAngularRadiusRad = 0.0f,
+        .sunAngularRadiusRad = glm::radians(m_sunDiskAngleDeg),
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
@@ -614,6 +631,12 @@ RendererStats Renderer::GetStats() const noexcept {
         const auto& gpuInfo = m_context->GetGpuInfo();
         stats.vramGB = static_cast<double>(gpuInfo.vramBytes) / (1024.0 * 1024.0 * 1024.0);
         stats.gpuName = gpuInfo.name;
+        stats.rtSupported = gpuInfo.rayTracing.rayQuerySupported;
+    }
+    if (m_asManager) {
+        stats.blasUncompactedBytes = m_asManager->GetUncompactedBlasBytes();
+        stats.blasCompactedBytes = m_asManager->GetCompactedBlasBytes();
+        stats.blasCompacted = m_asManager->IsBlasCompacted();
     }
     stats.cameraPosition = m_camera.GetPosition();
     stats.cameraTarget = m_camera.GetTarget();
@@ -645,10 +668,14 @@ RendererSettings Renderer::GetSettings() const noexcept {
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
         .hizMipPreview = m_hizMipPreview,
+        .sunDiskAngleDeg = m_sunDiskAngleDeg,
+        .terminatorFixStrength = m_terminatorFixStrength,
         .cameraMode = m_camera.GetMode(),
         .requestCameraReset = false,
         .enableHiZ = m_hizHistory.IsHiZEnabled(),
-        .enableTwoPhase = m_hizHistory.IsTwoPhaseEnabled()
+        .enableTwoPhase = m_hizHistory.IsTwoPhaseEnabled(),
+        .enableRtShadows = m_enableRtShadows,
+        .enableTerminatorFix = m_enableTerminatorFix
     };
     if (m_culler) {
         const auto& cullerSettings = m_culler->GetSettings();
@@ -664,6 +691,10 @@ void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
     m_toneMapMode = settings.toneMapMode;
     m_exposureEV = settings.exposureEV;
     m_hizMipPreview = settings.hizMipPreview;
+    m_sunDiskAngleDeg = std::clamp(settings.sunDiskAngleDeg, 0.0f, 3.0f);
+    m_terminatorFixStrength = std::clamp(settings.terminatorFixStrength, 0.0f, 1.0f);
+    m_enableRtShadows = settings.enableRtShadows;
+    m_enableTerminatorFix = settings.enableTerminatorFix;
 
     m_hizHistory.SetHiZEnabled(settings.enableHiZ);
     m_hizHistory.SetTwoPhaseEnabled(settings.enableTwoPhase);
@@ -773,7 +804,8 @@ void Renderer::RecordRenderPasses(
 
     // 1d. Inline Ray-Traced Sun Shadows (keeps ResolvePass 100% RT-free!)
     ShadowMaskBuffer* shadowMask = m_targets ? m_targets->GetShadowMask() : nullptr;
-    const bool ranShadowPass = (m_shadowRayPass != nullptr) &&
+    const bool ranShadowPass = m_enableRtShadows &&
+                               (m_shadowRayPass != nullptr) &&
                                (shadowMask != nullptr &&
                                 shadowMask->GetImage() != VK_NULL_HANDLE &&
                                 shadowMask->GetImageView() != VK_NULL_HANDLE) &&
@@ -781,12 +813,12 @@ void Renderer::RecordRenderPasses(
     if (ranShadowPass) {
         m_shadowRayPass->Execute(cmd, ShadowRayPassParams{
             .visibilityBuffer = m_targets->GetVisibilityBuffer(),
-            .shadowMask = *m_targets->GetShadowMask(),
+            .shadowMask = *shadowMask,
             .tlas = m_asManager->GetTlasHandle(),
             .bindlessDescriptorSet = bindlessSet,
             .frameUniformsAddress = frameUniformsAddr,
             .screenExtent = extent,
-            .terminatorStrength = 0.5f,
+            .terminatorStrength = m_terminatorFixStrength,
             .gpuProfileCtx = m_tracyGpuCtx
         });
     }
