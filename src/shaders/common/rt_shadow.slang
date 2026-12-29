@@ -5,8 +5,9 @@ import common.gpu_types;
 import common.bindless;
 import common.barycentrics;
 
-// Ref: Wachter & Binder, "A Fast and Robust Method for Avoiding Self-Intersection"
-// (Ray Tracing Gems, 2019, Ch 6 Listing 6-1) — scale-invariant integer-ULP normal offset.
+// Ref: Carsten Wachter and Nikolaus Binder, "A Fast and Robust Method for Avoiding Self-Intersection",
+// in Ray Tracing Gems (eds. Eric Haines & Tomas Akenine-Moller, Apress, 2019), Chapter 6, Listing 6-1.
+// Scale-invariant integer-ULP ray origin offset along the flat geometric face normal.
 public float3 OffsetRayOrigin(float3 p, float3 n) {
     const float k_Origin     = 1.0 / 32.0;
     const float k_FloatScale = 1.0 / 65536.0;
@@ -26,7 +27,9 @@ public float3 OffsetRayOrigin(float3 p, float3 n) {
     );
 }
 
-// Ref: Hanika, "Hacking the Shadow Terminator" (Ray Tracing Gems II, 2021, Ch 4 Listing 4-1).
+// Ref: Johannes Hanika, "Hacking the Shadow Terminator",
+// in Ray Tracing Gems II (eds. Adam Marrs, Peter Shirley & Ingo Wald, Apress, 2021), Chapter 4, Listing 4-1.
+// Projects P orthogonally onto each vertex tangent plane (outward-only via min(0, dot)) and averages via barycentrics.
 public float3 ApplyShadowTerminatorFix(
     float3 P,
     float3 p0, float3 p1, float3 p2,

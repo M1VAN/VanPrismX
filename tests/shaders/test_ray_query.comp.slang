@@ -28,6 +28,8 @@ RaytracingAccelerationStructure g_tlas;
 [[vk::push_constant]]
 PushConstants pc;
 
+// Ref: Carsten Wachter and Nikolaus Binder, "A Fast and Robust Method for Avoiding Self-Intersection",
+// in Ray Tracing Gems (Apress, 2019), Chapter 6, Listing 6-1.
 float3 OffsetRayOrigin(float3 p, float3 n) {
     const float k_Origin     = 1.0 / 32.0;
     const float k_FloatScale = 1.0 / 65536.0;
