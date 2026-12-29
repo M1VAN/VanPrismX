@@ -12,6 +12,8 @@ struct ResolvePushConstants {
     uint hizTexIdx;
     int hizMipPreview;
     uint2 hizExtent;
+    uint shadowMaskTexIdx;
+    uint _pad;
 };
 
 [[vk::push_constant]]
@@ -122,7 +124,7 @@ DecodedSurface DecodeVisBufferSurface(
     return ds;
 }
 
-float3 ShadePbrMaterial(GpuFrameUniforms* frame, DecodedSurface ds) {
+float3 ShadePbrMaterial(GpuFrameUniforms* frame, DecodedSurface ds, uint2 pixelCoord) {
     float4 baseSample = SampleBindless2DGrad(ds.mat.baseColorTexIdx, ds.mat.samplerIdx, ds.uv, ds.dUVdx, ds.dUVdy);
     float4 ormSample  = SampleBindless2DGrad(ds.mat.ormTexIdx,       ds.mat.samplerIdx, ds.uv, ds.dUVdx, ds.dUVdy);
 
@@ -179,7 +181,10 @@ float3 ShadePbrMaterial(GpuFrameUniforms* frame, DecodedSurface ds) {
 
     float3 sunDir = normalize(frame->sunDirAndIntensity.xyz);
     float3 sunRadiance = frame->sunColorAndSkyFallback.rgb * frame->sunDirAndIntensity.w;
-    float3 directLight = EvaluateDirectPBR(s, ds.V, sunDir, sunRadiance, dfg);
+    float shadowMask = (pushConstants.shadowMaskTexIdx != 0u)
+        ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
+        : 1.0;
+    float3 directLight = EvaluateDirectPBR(s, ds.V, sunDir, sunRadiance, dfg) * shadowMask;
 
     float3 R = reflect(-ds.V, s.normal);
     float skyInt = frame->sunColorAndSkyFallback.w;
@@ -243,5 +248,5 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     }
 
     // 4. Shade PBR Material (or Material-Stage Debug Modes)
-    outputHdrTexture[pixelCoord] = float4(ShadePbrMaterial(frame, ds), 1.0);
+    outputHdrTexture[pixelCoord] = float4(ShadePbrMaterial(frame, ds, pixelCoord), 1.0);
 }

@@ -41,6 +41,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_targets(std::move(other.m_targets))
     , m_visibilityPass(std::move(other.m_visibilityPass))
     , m_hizPass(std::move(other.m_hizPass))
+    , m_shadowRayPass(std::move(other.m_shadowRayPass))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
@@ -55,6 +56,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_toneMapMode(other.m_toneMapMode)
     , m_exposureEV(other.m_exposureEV)
     , m_hizMipPreview(other.m_hizMipPreview)
+    , m_frameCounter(std::exchange(other.m_frameCounter, 0u))
     , m_clearColor(other.m_clearColor)
     , m_resized(std::exchange(other.m_resized, false))
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -79,6 +81,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_targets = std::move(other.m_targets);
         m_visibilityPass = std::move(other.m_visibilityPass);
         m_hizPass = std::move(other.m_hizPass);
+        m_shadowRayPass = std::move(other.m_shadowRayPass);
         m_resolvePass = std::move(other.m_resolvePass);
         m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
@@ -93,6 +96,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_toneMapMode = other.m_toneMapMode;
         m_exposureEV = other.m_exposureEV;
         m_hizMipPreview = other.m_hizMipPreview;
+        m_frameCounter = std::exchange(other.m_frameCounter, 0u);
         m_clearColor = other.m_clearColor;
         m_resized = std::exchange(other.m_resized, false);
         m_lastFrameTime = other.m_lastFrameTime;
@@ -139,6 +143,7 @@ void Renderer::Shutdown() noexcept {
 
     // 4. Destroy Graphics & Compute Passes
     m_visibilityPass.reset();
+    m_shadowRayPass.reset();
     m_resolvePass.reset();
     m_toneMapPass.reset();
     m_uiPass.reset();
@@ -318,6 +323,20 @@ std::expected<void, RendererError> Renderer::InitPasses() noexcept {
     }
     m_hizPass = std::move(hizPassRes.value());
 
+    if (m_context->GetGpuInfo().rayTracing.rayQuerySupported) {
+        auto shadowPassRes = ShadowRayPass::Create(*m_context, {
+            .shaderPath = shaderDir / "shadow_ray.comp.spv",
+            .bindlessSetLayout = m_bindlessHeap->GetLayout(),
+            .debugName = "MainShadowRayPass"
+        });
+        if (!shadowPassRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create ShadowRayPass: {}",
+                          ShadowRayPassErrorToString(shadowPassRes.error()));
+            return std::unexpected(RendererError::PipelineCreationFailed);
+        }
+        m_shadowRayPass = std::move(shadowPassRes.value());
+    }
+
     auto resolvePassRes = ResolvePass::Create(*m_context, {
         .shaderPath = shaderDir / "visbuffer_resolve.comp.spv",
         .bindlessSetLayout = m_bindlessHeap->GetLayout(),
@@ -494,12 +513,19 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
 
     const size_t frameSlotOffset = static_cast<size_t>(currentFrameIndex) * k_FrameUniformsSlotStride;
     const VkDeviceAddress frameUniformsAddr = m_frameUniformsBuffer->GetDeviceAddress() + frameSlotOffset;
+    uint32_t rtFlags = 0u;
+    if (m_shadowRayPass) {
+        rtFlags |= k_RtFlagEnableShadows | k_RtFlagEnableTerminatorFix;
+    }
     const GpuFrameUniforms frameUniforms = m_hizHistory.BuildFrameUniforms(FrameUniformsBuildInfo{
         .camera = &m_camera,
         .model = m_model.get(),
         .culler = m_culler.get(),
         .hizPyramid = m_targets ? m_targets->GetHiZPyramid() : nullptr,
         .frameIndex = currentFrameIndex,
+        .rtFrameCounter = m_frameCounter++,
+        .rtFlags = rtFlags,
+        .sunAngularRadiusRad = 0.0f,
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
@@ -745,6 +771,26 @@ void Renderer::RecordRenderPasses(
         });
     }
 
+    // 1d. Inline Ray-Traced Sun Shadows (keeps ResolvePass 100% RT-free!)
+    ShadowMaskBuffer* shadowMask = m_targets ? m_targets->GetShadowMask() : nullptr;
+    const bool ranShadowPass = (m_shadowRayPass != nullptr) &&
+                               (shadowMask != nullptr &&
+                                shadowMask->GetImage() != VK_NULL_HANDLE &&
+                                shadowMask->GetImageView() != VK_NULL_HANDLE) &&
+                               (m_asManager != nullptr && m_asManager->HasValidTlas());
+    if (ranShadowPass) {
+        m_shadowRayPass->Execute(cmd, ShadowRayPassParams{
+            .visibilityBuffer = m_targets->GetVisibilityBuffer(),
+            .shadowMask = *m_targets->GetShadowMask(),
+            .tlas = m_asManager->GetTlasHandle(),
+            .bindlessDescriptorSet = bindlessSet,
+            .frameUniformsAddress = frameUniformsAddr,
+            .screenExtent = extent,
+            .terminatorStrength = 0.5f,
+            .gpuProfileCtx = m_tracyGpuCtx
+        });
+    }
+
     // 2. Resolve Pass (exposes hizTexIdx only when HiZPyramid is in SHADER_READ_ONLY_OPTIMAL)
     const bool hizReadyForPreview = (hizPyramid != nullptr) && (m_hizHistory.IsHistoryValid() || hizDecision.buildEndOfFrameHiZ);
     m_resolvePass->Execute(cmd, ResolvePassParams{
@@ -756,6 +802,8 @@ void Renderer::RecordRenderPasses(
         .hizTexIdx = hizReadyForPreview ? hizPyramid->GetBindlessIndex() : 0u,
         .hizMipPreview = m_hizMipPreview,
         .hizExtent = hizReadyForPreview ? hizPyramid->GetExtent() : VkExtent2D{ 0, 0 },
+        .shadowMaskTexIdx = ranShadowPass ? m_targets->GetShadowMaskTexIdx() : 0u,
+        .visBufferAlreadyShaderRead = ranShadowPass,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 

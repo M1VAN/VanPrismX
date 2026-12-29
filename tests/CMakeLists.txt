@@ -54,6 +54,7 @@ add_executable(vpx_gpu_tests
     gpu/test_resolve_pass.cpp
     gpu/test_shader_math.cpp
     gpu/test_ray_tracing.cpp
+    gpu/test_shadow_pass.cpp
 )
 
 add_dependencies(vpx_gpu_tests vpx_shaders vpx_test_shaders)

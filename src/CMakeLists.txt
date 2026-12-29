@@ -130,7 +130,9 @@ add_library(vpx_renderer STATIC
     renderer/targets/visibility_buffer.cpp
     renderer/targets/hdr_color_buffer.cpp
     renderer/targets/hiz_pyramid.cpp
+    renderer/targets/shadow_mask_buffer.cpp
     renderer/passes/resolve_pass.cpp
+    renderer/passes/shadow_ray_pass.cpp
     renderer/passes/dfg_lut_generator.cpp
     renderer/passes/visibility_pass.cpp
     renderer/passes/hiz_pass.cpp

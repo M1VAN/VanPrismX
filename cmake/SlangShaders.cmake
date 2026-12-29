@@ -25,6 +25,8 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/tonemap.slang"
     "${SHADER_SRC_DIR}/common/meshlet_unpack.slang"
     "${SHADER_SRC_DIR}/common/visbuffer_debug.slang"
+    "${SHADER_SRC_DIR}/common/z_sampling.slang"
+    "${SHADER_SRC_DIR}/common/rt_shadow.slang"
 )
 
 if(NOT VPX_SANITIZER STREQUAL "OFF")
@@ -37,6 +39,10 @@ else()
 endif()
 
 function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
+    set(SLANG_CAPABILITY "spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle")
+    if(${ARGC} GREATER 3)
+        set(SLANG_CAPABILITY "${SLANG_CAPABILITY}+${ARGV3}")
+    endif()
     set(SLANG_DEPFILE "${SHADER_BIN_DIR}/${OUTPUT_FILE}.d")
     set(DEPFILE_ARG "")
     if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
@@ -49,7 +55,7 @@ function(vpx_add_slang_shader SOURCE_FILE STAGE OUTPUT_FILE)
                 -stage ${STAGE}
                 -target spirv
                 -profile spirv_1_6
-                -capability spvGroupNonUniform+spvGroupNonUniformBallot+spvGroupNonUniformShuffle
+                -capability ${SLANG_CAPABILITY}
                 -fvk-use-scalar-layout
                 -warnings-as-errors all
                 -Wno-41012
@@ -80,6 +86,7 @@ vpx_add_slang_shader("post/fullscreen.mesh.slang"                mesh     "fulls
 vpx_add_slang_shader("post/tonemap.frag.slang"                   fragment "tonemap.frag.spv")
 vpx_add_slang_shader("hiz/hiz_mip0.comp.slang"                   compute  "hiz_mip0.comp.spv")
 vpx_add_slang_shader("hiz/hiz_downsample.comp.slang"             compute  "hiz_downsample.comp.spv")
+vpx_add_slang_shader("rt/shadow_ray.comp.slang"                  compute  "shadow_ray.comp.spv" "spvRayQueryKHR")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -95,6 +102,7 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/tonemap.frag.spv"
         "${SHADER_BIN_DIR}/hiz_mip0.comp.spv"
         "${SHADER_BIN_DIR}/hiz_downsample.comp.spv"
+        "${SHADER_BIN_DIR}/shadow_ray.comp.spv"
 )
 
 if(VPX_BUILD_TESTS)
