@@ -218,6 +218,7 @@ int main(int argc, char** argv) {
         .window = &window,
         .jobSystem = jobSystem.get(),
         .appName = "VanPrismX Engine",
+        .initialHdriPath = cliOpts->hdriPath,
         .vsync = true,
         .enableValidationLayers = true,
         .forceValidationInRelease = cliOpts->requireValidation || cliOpts->syncVal || cliOpts->gpuAv || cliOpts->shaderPrintf,

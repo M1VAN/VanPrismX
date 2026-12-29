@@ -20,6 +20,17 @@ std::expected<CliOptions, CliParseError> ParseCliArgs(int argc, const char* cons
             opts.shaderPrintf = true;
         } else if (arg == "--disable-rt") {
             opts.disableRt = true;
+        } else if (arg == "--hdri") {
+            if (i + 1 >= argc) {
+                VPX_LOG_ERROR(App, "--hdri requires a path to a .hdr or .exr file");
+                return std::unexpected(CliParseError::MissingValue);
+            }
+            std::string_view val(argv[++i]);
+            if (val.empty()) {
+                VPX_LOG_ERROR(App, "--hdri path cannot be empty");
+                return std::unexpected(CliParseError::InvalidValue);
+            }
+            opts.hdriPath = std::filesystem::path(val);
         } else if (arg == "--smoke-frames") {
             if (i + 1 >= argc) {
                 VPX_LOG_ERROR(App, "--smoke-frames requires a positive integer argument");

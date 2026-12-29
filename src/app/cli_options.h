@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 
 namespace vpx::app {
 
@@ -17,6 +18,7 @@ struct CliOptions {
     bool gpuAv = false;
     bool shaderPrintf = false;
     bool disableRt = false;
+    std::filesystem::path hdriPath;
 };
 
 [[nodiscard]] std::expected<CliOptions, CliParseError> ParseCliArgs(int argc, const char* const* argv) noexcept;
