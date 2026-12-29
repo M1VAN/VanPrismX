@@ -80,13 +80,28 @@ void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGui
         .hizMipCount = stats.hizMipCount
     };
 
-    imgui.DrawDiagnostics(stats.frameTimeMs, stats.fps, stats.vramGB, stats.gpuName, &camInfo, &cullingInfo, &renderInfo);
+    ::vpx::ui::RtDiagnosticsInfo rtInfo{
+        .blasUncompactedBytes = stats.blasUncompactedBytes,
+        .blasCompactedBytes = stats.blasCompactedBytes,
+        .sunDiskAngleDeg = settings.sunDiskAngleDeg,
+        .terminatorFixStrength = settings.terminatorFixStrength,
+        .rtSupported = stats.rtSupported,
+        .blasCompacted = stats.blasCompacted,
+        .enableRtShadows = settings.enableRtShadows,
+        .enableTerminatorFix = settings.enableTerminatorFix
+    };
+
+    imgui.DrawDiagnostics(stats.frameTimeMs, stats.fps, stats.vramGB, stats.gpuName, &camInfo, &cullingInfo, &renderInfo, &rtInfo);
     imgui.EndFrame();
 
     settings.debugMode = renderInfo.debugMode;
     settings.toneMapMode = renderInfo.toneMapMode;
     settings.exposureEV = renderInfo.exposureEV;
     settings.hizMipPreview = renderInfo.hizMipPreview;
+    settings.sunDiskAngleDeg = rtInfo.sunDiskAngleDeg;
+    settings.terminatorFixStrength = rtInfo.terminatorFixStrength;
+    settings.enableRtShadows = rtInfo.enableRtShadows;
+    settings.enableTerminatorFix = rtInfo.enableTerminatorFix;
     settings.enableFrustum = cullingInfo.enableFrustum;
     settings.enableCone = cullingInfo.enableCone;
     settings.enableHiZ = cullingInfo.enableHiZ;

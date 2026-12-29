@@ -141,6 +141,7 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
                 outChain.layerSettings.push_back({ k_ValidationLayerName, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkFalse });
             }
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_enable",                         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
+            outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_shader_instrumentation",         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_descriptor_checks",              VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_buffers_validation",             VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_indirect_draws_buffers",         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });

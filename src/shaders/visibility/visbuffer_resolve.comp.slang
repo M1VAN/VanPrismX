@@ -239,6 +239,20 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
         outputHdrTexture[pixelCoord] = float4(GetHiZPhaseDebugColor(isPhase2), 1.0);
         return;
     }
+    if (frame->debugMode == 11u) {
+        float shadowMask = (pushConstants.shadowMaskTexIdx != 0u)
+            ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
+            : 1.0;
+        outputHdrTexture[pixelCoord] = float4(shadowMask, shadowMask, shadowMask, 1.0);
+        return;
+    }
+    if (frame->debugMode == 15u) {
+        float normIters = (pushConstants.shadowMaskTexIdx != 0u)
+            ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
+            : 0.0;
+        outputHdrTexture[pixelCoord] = float4(GetProceedHeatmapColor(normIters), 1.0);
+        return;
+    }
 
     // 3. Decode Visibility Buffer Surface & Analytical Barycentrics
     DecodedSurface ds = DecodeVisBufferSurface(frame, meshletID, primitiveID, pixelCenter, extent);

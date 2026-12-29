@@ -305,7 +305,12 @@ void DrawRenderControlsSection(RenderDiagnosticsInfo& renderInfo) noexcept {
         "Tangent Frame",
         "White Furnace",
         "Hi-Z Mip Preview",
-        "Hi-Z Two-Phase (Green=P1, Magenta=P2)"
+        "Hi-Z Two-Phase (Green=P1, Magenta=P2)",
+        "RT Sun Shadow Mask",
+        "(Phase 2.7) RTGI Hit/Normal",
+        "(Phase 2.7) Spatial Hash Grid",
+        "(Phase 2.7) SVGF Raw vs Denoised",
+        "RT MASK Proceed() Heatmap"
     };
     int currentDebug = static_cast<int>(renderInfo.debugMode);
     if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
@@ -381,6 +386,40 @@ void DrawCullingSection(CullingDiagnosticsInfo& cullingInfo) noexcept {
     ImGui::Checkbox("Freeze Culling View (3rd Person Debug)", &cullingInfo.freezeCullingView);
 }
 
+void DrawRayTracingSection(RtDiagnosticsInfo& rtInfo) noexcept {
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Hardware Ray Tracing");
+
+    if (rtInfo.rtSupported) {
+        ImGui::TextColored(
+            ImVec4(0.25f, 0.90f, 0.45f, 1.0f),
+            "RT Core: ACTIVE (Compaction %s)",
+            rtInfo.blasCompacted ? "ON" : "PENDING"
+        );
+    } else {
+        ImGui::TextColored(ImVec4(0.65f, 0.65f, 0.65f, 1.0f), "RT Core: UNAVAILABLE (Raster Fallback)");
+    }
+
+    if (rtInfo.blasUncompactedBytes > 0u) {
+        const double uncompMiB = static_cast<double>(rtInfo.blasUncompactedBytes) / (1024.0 * 1024.0);
+        if (rtInfo.blasCompacted && rtInfo.blasCompactedBytes > 0u) {
+            const double compMiB = static_cast<double>(rtInfo.blasCompactedBytes) / (1024.0 * 1024.0);
+            const double savedPct = 100.0 * static_cast<double>(rtInfo.blasUncompactedBytes - rtInfo.blasCompactedBytes)
+                                    / static_cast<double>(rtInfo.blasUncompactedBytes);
+            ImGui::Text("BLAS: %.2f MiB -> %.2f MiB (%.1f%% saved)", uncompMiB, compMiB, savedPct);
+        } else {
+            ImGui::Text("BLAS: %.2f MiB (uncompacted)", uncompMiB);
+        }
+    }
+
+    ImGui::BeginDisabled(!rtInfo.rtSupported);
+    ImGui::Checkbox("Enable RT Shadows", &rtInfo.enableRtShadows);
+    ImGui::Checkbox("Enable Shadow Terminator Fix", &rtInfo.enableTerminatorFix);
+    ImGui::SliderFloat("Sun Disk Angle (deg)", &rtInfo.sunDiskAngleDeg, 0.0f, 3.0f, "%.3f deg");
+    ImGui::SliderFloat("Terminator Fix Strength", &rtInfo.terminatorFixStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::EndDisabled();
+}
+
 void DrawCameraSection(CameraDiagnosticsInfo& cameraInfo) noexcept {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.38f, 0.72f, 1.0f, 1.0f), "Camera Controls");
@@ -403,7 +442,7 @@ void DrawCameraSection(CameraDiagnosticsInfo& cameraInfo) noexcept {
 
 } // namespace
 
-void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo) noexcept {
+void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, std::string_view gpuName, CameraDiagnosticsInfo* cameraInfo, CullingDiagnosticsInfo* cullingInfo, RenderDiagnosticsInfo* renderInfo, RtDiagnosticsInfo* rtInfo) noexcept {
     VPX_PROFILE_ZONE_COLOR("ImGuiLayer::DrawDiagnostics", ::vpx::profile_color::k_Renderer);
     (void)frameTimeMs;
     (void)fps;
@@ -418,6 +457,7 @@ void ImGuiLayer::DrawDiagnostics(float frameTimeMs, float fps, double vramGB, st
     if (ImGui::Begin("VanPrismX Diagnostics", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         DrawPerformanceSection(gpuName, vramGB, smoothedMs, smoothedFps);
         if (renderInfo)  DrawRenderControlsSection(*renderInfo);
+        if (rtInfo)      DrawRayTracingSection(*rtInfo);
         if (cullingInfo) DrawCullingSection(*cullingInfo);
         if (cameraInfo)  DrawCameraSection(*cameraInfo);
     }

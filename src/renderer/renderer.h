@@ -173,11 +173,15 @@ private:
     std::unique_ptr<MeshletCuller> m_culler;
     HiZHistoryState m_hizHistory;
 
-    uint32_t m_debugMode = 0;   // 0..8 existing, 9: Hi-Z Mip Preview, 10: Hi-Z Two-Phase Color
+    uint32_t m_debugMode = 0;   // 0..8 PBR, 9..10 Hi-Z, 11 RT Shadow Mask, 15 RT MASK Heatmap
     uint32_t m_toneMapMode = 0; // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float m_exposureEV = 0.0f;
     int32_t m_hizMipPreview = -1;
     uint32_t m_frameCounter = 0;
+    float m_sunDiskAngleDeg = 0.0f;
+    float m_terminatorFixStrength = 0.5f;
+    bool m_enableRtShadows = true;
+    bool m_enableTerminatorFix = true;
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } };
     bool m_resized = false;
