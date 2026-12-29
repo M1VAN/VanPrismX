@@ -11,7 +11,9 @@
 
 namespace {
 
-// CPU port of Wachter & Binder (RT Gems Ch 6 Listing 6-1) using std::bit_cast.
+// CPU port of Carsten Wachter and Nikolaus Binder,
+// "A Fast and Robust Method for Avoiding Self-Intersection",
+// in Ray Tracing Gems (Apress, 2019), Chapter 6, Listing 6-1 (using std::bit_cast).
 glm::vec3 OffsetRayOrigin(const glm::vec3& p, const glm::vec3& n) noexcept {
     constexpr float k_Origin     = 1.0f / 32.0f;
     constexpr float k_FloatScale = 1.0f / 65536.0f;
@@ -34,7 +36,10 @@ glm::vec3 OffsetRayOrigin(const glm::vec3& p, const glm::vec3& n) noexcept {
     };
 }
 
-// CPU port of Paper 04 (Z++ SIGGRAPH Asia 2026) Eqs. 3, 5, 6.
+// CPU port of Guy M. Morton (IBM Technical Report, 1966) 2D Z-order bit-interleaving
+// and Abdalla G. M. Ahmed, Matt Pharr, and Hui Huang,
+// "Z++: Temporal, Non-Uniform, and 3D Z Sampling" (ACM Trans. Graph., SIGGRAPH Asia 2026),
+// Section 4.1, Eqs. (3), (5), and (6).
 uint32_t Part1By1(uint32_t x) noexcept {
     x &= 0x0000FFFFu;
     x = (x | (x << 8u)) & 0x00FF00FFu;
