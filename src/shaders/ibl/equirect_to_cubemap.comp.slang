@@ -1,4 +1,5 @@
 // VanPrismX - Equirectangular HDRI to Cubemap Conversion (writes into VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+import common.hdri_sampling;
 
 struct PushConstants {
     uint faceResolution;
@@ -39,13 +40,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 
     float2 faceUv = ((float2(dispatchThreadID.xy) + 0.5) / float(pc.faceResolution)) * 2.0 - 1.0;
     float3 dir = CubemapFaceDirection(dispatchThreadID.z, faceUv);
-
-    const float k_InvTwoPi = 0.15915494309;
-    const float k_InvPi    = 0.31830988618;
-    float2 eqUv = float2(
-        atan2(dir.z, dir.x) * k_InvTwoPi + 0.5,
-        acos(clamp(dir.y, -1.0, 1.0)) * k_InvPi
-    );
+    float2 eqUv = DirToEquirectUv(dir);
 
     float4 color = equirectTexture.SampleLevel(linearSampler, eqUv, 0.0);
     cubemapFaces[dispatchThreadID] = float4(color.rgb, 1.0);

@@ -25,8 +25,10 @@ public float3 EquirectUvToDir(float2 uv) {
 public float2 DirToEquirectUv(float3 dir) {
     const float k_InvTwoPi = 0.15915494309;
     const float k_InvPi    = 0.31830988618;
+    // Guard against SPIR-V Atan2(0, 0) undefined behavior at exact +/-Y poles.
+    float phi = (abs(dir.x) + abs(dir.z) > 1e-7) ? atan2(dir.z, dir.x) : 0.0;
     return float2(
-        atan2(dir.z, dir.x) * k_InvTwoPi + 0.5,
+        phi * k_InvTwoPi + 0.5,
         acos(clamp(dir.y, -1.0, 1.0)) * k_InvPi
     );
 }
@@ -81,11 +83,15 @@ public float EvaluateHdriPdf(float3 dir, HdriSplitNode* splitTree, float4* satRe
     return pdfUv / max(k_TwoPiSq * sin(k_Pi * uv.y), 1e-6);
 }
 
-// Multiple Importance Sampling Power Heuristic (beta = 2).
+// Multiple Importance Sampling Power Heuristic (beta = 2), scale-normalized to avoid float32 overflow/underflow.
 // Ref: Eric Veach and Leonidas J. Guibas, "Optimally Combining Sampling Techniques for Monte Carlo Rendering",
 // Proceedings of SIGGRAPH 1995, Section 9.2.
 public float PowerHeuristicMis(float pA, float pB) {
-    float a2 = pA * pA;
-    float b2 = pB * pB;
-    return a2 / max(a2 + b2, 1e-12);
+    float m = max(pA, pB);
+    if (m <= 0.0) {
+        return 0.0;
+    }
+    float a = pA / m;
+    float b = pB / m;
+    return (a * a) / (a * a + b * b);
 }

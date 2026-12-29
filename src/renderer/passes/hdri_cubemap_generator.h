@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 namespace vpx::renderer {
 
@@ -30,6 +31,27 @@ struct HdriEnvironmentAsset {
     rhi::TextureHandle cubemapHandle{};
     std::unique_ptr<rhi::Buffer> satRectsBuffer;   // 64 KiB DeviceLocal BDA (float4[4096])
     std::unique_ptr<rhi::Buffer> splitTreeBuffer;  // 32 KiB DeviceLocal BDA (HdriSplitNode[4096])
+
+    HdriEnvironmentAsset() = default;
+    ~HdriEnvironmentAsset() = default;
+    HdriEnvironmentAsset(const HdriEnvironmentAsset&) = delete;
+    HdriEnvironmentAsset& operator=(const HdriEnvironmentAsset&) = delete;
+
+    HdriEnvironmentAsset(HdriEnvironmentAsset&& other) noexcept
+        : cubemap(std::move(other.cubemap))
+        , cubemapHandle(std::exchange(other.cubemapHandle, {}))
+        , satRectsBuffer(std::move(other.satRectsBuffer))
+        , splitTreeBuffer(std::move(other.splitTreeBuffer)) {}
+
+    HdriEnvironmentAsset& operator=(HdriEnvironmentAsset&& other) noexcept {
+        if (this != &other) {
+            cubemap = std::move(other.cubemap);
+            cubemapHandle = std::exchange(other.cubemapHandle, {});
+            satRectsBuffer = std::move(other.satRectsBuffer);
+            splitTreeBuffer = std::move(other.splitTreeBuffer);
+        }
+        return *this;
+    }
 
     // Encoded as (cubemapIndex + 1) so 0u cleanly denotes "no HDRI loaded / procedural sky fallback".
     [[nodiscard]] uint32_t GetEncodedCubemapIndex() const noexcept {

@@ -404,8 +404,9 @@ void DrawRayTracingSection(RtDiagnosticsInfo& rtInfo) noexcept {
         const double uncompMiB = static_cast<double>(rtInfo.blasUncompactedBytes) / (1024.0 * 1024.0);
         if (rtInfo.blasCompacted && rtInfo.blasCompactedBytes > 0u) {
             const double compMiB = static_cast<double>(rtInfo.blasCompactedBytes) / (1024.0 * 1024.0);
-            const double savedPct = 100.0 * static_cast<double>(rtInfo.blasUncompactedBytes - rtInfo.blasCompactedBytes)
-                                    / static_cast<double>(rtInfo.blasUncompactedBytes);
+            const double savedBytes = static_cast<double>(rtInfo.blasUncompactedBytes) -
+                                      static_cast<double>(rtInfo.blasCompactedBytes);
+            const double savedPct = std::max(0.0, 100.0 * savedBytes / static_cast<double>(rtInfo.blasUncompactedBytes));
             ImGui::Text("BLAS: %.2f MiB -> %.2f MiB (%.1f%% saved)", uncompMiB, compMiB, savedPct);
         } else {
             ImGui::Text("BLAS: %.2f MiB (uncompacted)", uncompMiB);

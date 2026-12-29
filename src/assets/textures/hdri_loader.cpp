@@ -82,11 +82,16 @@ namespace {
     }
     const double target = 0.5 * totalMass;
 
+    // Precompute the loop-invariant base corner difference to halve SAT queries per bisection step.
+    const double basePrefix = (axis == 0u)
+        ? (QuerySatPrefix(sat, w, h, x0, y0) - QuerySatPrefix(sat, w, h, x0, y1))
+        : (QuerySatPrefix(sat, w, h, x0, y0) - QuerySatPrefix(sat, w, h, x1, y0));
+
     for (int iter = 0; iter < 32; ++iter) {
         const double mid = 0.5 * (lo + hi);
         const double leftMass = (axis == 0u)
-            ? QuerySatBox(sat, w, h, x0, y0, mid, y1)
-            : QuerySatBox(sat, w, h, x0, y0, x1, mid);
+            ? (QuerySatPrefix(sat, w, h, mid, y1) - QuerySatPrefix(sat, w, h, mid, y0) + basePrefix)
+            : (QuerySatPrefix(sat, w, h, x1, mid) - QuerySatPrefix(sat, w, h, x0, mid) + basePrefix);
         if (leftMass < target) {
             lo = mid;
         } else {
@@ -170,7 +175,7 @@ std::expected<HdriSatTables, HdriLoadError>
 BuildNonUniformZppSat(std::span<const float> rgba32f, uint32_t width, uint32_t height) noexcept {
     VPX_PROFILE_ZONE_COLOR("BuildNonUniformZppSat", ::vpx::profile_color::k_Compute);
 
-    if (width == 0 || height == 0 || rgba32f.size() < static_cast<size_t>(width) * height * 4u) {
+    if (width == 0u || height == 0u || (rgba32f.size() / 4u / width) < height) {
         return std::unexpected(HdriLoadError::InvalidDimensions);
     }
 
@@ -218,8 +223,11 @@ LoadHdriFromFile(const std::filesystem::path& hdrPath) noexcept {
     const std::string pathStr = hdrPath.string();
 
     if (isExr) {
+        // tinyexr converts filename via UTF8ToWchar() on Windows, so pass UTF-8 bytes directly.
+        const auto utf8Path = hdrPath.u8string();
+        const std::string utf8Str(utf8Path.begin(), utf8Path.end());
         const char* err = nullptr;
-        const int ret = LoadEXR(&pixels, &w, &h, pathStr.c_str(), &err);
+        const int ret = LoadEXR(&pixels, &w, &h, utf8Str.c_str(), &err);
         if (ret != TINYEXR_SUCCESS || pixels == nullptr || w <= 0 || h <= 0) {
             VPX_LOG_ERROR(Asset, "tinyexr LoadEXR failed for '{}': {}", pathStr, err ? err : "unknown error");
             if (err != nullptr) {

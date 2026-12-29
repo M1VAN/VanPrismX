@@ -122,6 +122,13 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "flags": 12,
         },
     ),
+    "HdriSplitNode": (
+        8,
+        {
+            "splitCoord": 0,
+            "axis": 4,
+        },
+    ),
 }
 
 

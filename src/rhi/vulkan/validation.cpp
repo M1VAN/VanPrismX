@@ -135,10 +135,17 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
             m_syncValidationEnabled = true;
             VPX_LOG_INFO(RHI, "Vulkan Synchronization Validation (SyncVal) enabled via VK_EXT_layer_settings");
         }
-        if (config.enableGpuAssistedValidation) {
+        const bool enableGpuAv = config.enableGpuAssistedValidation && !config.enableShaderPrintf;
+        if (config.enableGpuAssistedValidation && config.enableShaderPrintf) {
+            VPX_LOG_WARN(RHI, "GPU-AV and Shader DebugPrintf are mutually exclusive in VVL; prioritizing --shader-printf");
+        }
+        if (enableGpuAv) {
             // Avoid core+GPU-AV double-check slowdown unless SyncVal is also active
             if (!config.enableSyncValidation) {
                 outChain.layerSettings.push_back({ k_ValidationLayerName, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkFalse });
+                VPX_LOG_INFO(RHI, "Vulkan GPU-AV active (validate_core disabled for speed; pass --sync-val to keep core checks)");
+            } else {
+                VPX_LOG_INFO(RHI, "Vulkan GPU-Assisted Validation (GPU-AV) enabled via VK_EXT_layer_settings");
             }
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_enable",                         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_shader_instrumentation",         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
@@ -146,7 +153,6 @@ std::expected<void, ValidationError> ValidationLayer::PrepareInstanceChain(
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_buffers_validation",             VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_indirect_draws_buffers",         VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
             outChain.layerSettings.push_back({ k_ValidationLayerName, "gpuav_post_process_descriptor_indexing", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
-            VPX_LOG_INFO(RHI, "Vulkan GPU-Assisted Validation (GPU-AV) enabled via VK_EXT_layer_settings");
         }
         if (config.enableShaderPrintf) {
             outChain.layerSettings.push_back({ k_ValidationLayerName, "printf_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &k_VkTrue });
