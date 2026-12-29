@@ -47,6 +47,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_uiPass(std::move(other.m_uiPass))
     , m_tracyGpuCtx(std::exchange(other.m_tracyGpuCtx, nullptr))
     , m_dfgLut(std::move(other.m_dfgLut))
+    , m_hdriEnv(std::move(other.m_hdriEnv))
     , m_model(std::move(other.m_model))
     , m_asManager(std::move(other.m_asManager))
     , m_modelStreamer(std::move(other.m_modelStreamer))
@@ -91,6 +92,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_uiPass = std::move(other.m_uiPass);
         m_tracyGpuCtx = std::exchange(other.m_tracyGpuCtx, nullptr);
         m_dfgLut = std::move(other.m_dfgLut);
+        m_hdriEnv = std::move(other.m_hdriEnv);
         m_model = std::move(other.m_model);
         m_asManager = std::move(other.m_asManager);
         m_modelStreamer = std::move(other.m_modelStreamer);
@@ -142,6 +144,7 @@ void Renderer::Shutdown() noexcept {
     if (m_modelStreamer) {
         m_modelStreamer->ClearGpuResources();
     }
+    m_hdriEnv = {};
     m_dfgLut.image.reset();
     m_dfgLut.handle = {};
     m_frameUniformsBuffer.reset();
@@ -422,6 +425,12 @@ std::expected<void, RendererError> Renderer::InitScene(const RendererCreateInfo&
         return std::unexpected(RendererError::InitializationFailed);
     }
     m_culler = std::move(cullerRes.value());
+
+    if (!info.initialHdriPath.empty()) {
+        if (!LoadHdriEnvironment(info.initialHdriPath)) {
+            VPX_LOG_WARN(Render, "Continuing with procedural sky fallback after HDRI load failure");
+        }
+    }
     return {};
 }
 
@@ -544,6 +553,7 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         .rtFlags = rtFlags,
         .sunAngularRadiusRad = glm::radians(m_sunDiskAngleDeg),
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
+        .envCubemapIdx = m_hdriEnv.GetEncodedCubemapIndex(),
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
@@ -611,6 +621,37 @@ void Renderer::RequestModelLoadAsync(const std::filesystem::path& gltfPath) noex
     if (m_modelStreamer) {
         m_modelStreamer->RequestLoadAsync(gltfPath);
     }
+}
+
+bool Renderer::LoadHdriEnvironment(const std::filesystem::path& hdriPath) noexcept {
+    if (!m_context || !m_bindlessHeap) {
+        VPX_LOG_ERROR(Render, "Renderer::LoadHdriEnvironment called before RHI initialization");
+        return false;
+    }
+
+    auto hdriDataRes = assets::LoadHdriFromFile(hdriPath);
+    if (!hdriDataRes.has_value()) {
+        VPX_LOG_ERROR(Render, "Failed to load HDRI '{}': {}",
+                      hdriPath.string(), assets::HdriLoadErrorToString(hdriDataRes.error()));
+        return false;
+    }
+
+    const std::filesystem::path shaderPath = std::filesystem::path(VPX_SHADER_DIR) / "equirect_to_cubemap.comp.spv";
+    auto envRes = GenerateHdriEnvironment(*m_context, *m_bindlessHeap, hdriDataRes.value(), shaderPath);
+    if (!envRes.has_value()) {
+        VPX_LOG_ERROR(Render, "Failed to generate HDRI cubemap for '{}': {}",
+                      hdriPath.string(), HdriGenErrorToString(envRes.error()));
+        return false;
+    }
+
+    if (m_hdriEnv.cubemap) {
+        VPX_VK_CHECK(vkDeviceWaitIdle(m_context->GetDevice()), "vkDeviceWaitIdle (HDRI swap)");
+        if (m_hdriEnv.cubemapHandle.IsValid()) {
+            m_bindlessHeap->UnregisterImmediate(m_hdriEnv.cubemapHandle);
+        }
+    }
+    m_hdriEnv = std::move(envRes.value());
+    return true;
 }
 
 void Renderer::UpdateTimings() noexcept {

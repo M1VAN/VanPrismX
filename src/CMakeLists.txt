@@ -99,15 +99,25 @@ target_compile_definitions(vpx_ui PUBLIC
 )
 
 # 4. Assets Module
-set_source_files_properties(assets/textures/stb_image_impl.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-w>;$<$<CXX_COMPILER_ID:MSVC>:/w>"
+set(VPX_ASSETS_THIRD_PARTY_SOURCES
+    assets/textures/stb_image_impl.cpp
+    assets/textures/tinyexr_impl.cpp
+    ${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c
+)
+set_source_files_properties(${VPX_ASSETS_THIRD_PARTY_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-w>;$<$<C_COMPILER_ID:GNU,Clang>:-w>;$<$<CXX_COMPILER_ID:MSVC>:/w>;$<$<C_COMPILER_ID:MSVC>:/w>"
 )
 add_library(vpx_assets STATIC
     assets/loaders/gltf_loader.cpp
-    assets/textures/stb_image_impl.cpp
+    ${VPX_ASSETS_THIRD_PARTY_SOURCES}
     assets/textures/texture_loader.cpp
+    assets/textures/hdri_loader.cpp
 )
-target_include_directories(vpx_assets SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb")
+target_include_directories(vpx_assets SYSTEM PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/stb"
+    "${tinyexr_SOURCE_DIR}"
+    "${tinyexr_SOURCE_DIR}/deps/miniz"
+)
 target_include_directories(vpx_assets PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/include"
@@ -134,6 +144,7 @@ add_library(vpx_renderer STATIC
     renderer/passes/resolve_pass.cpp
     renderer/passes/shadow_ray_pass.cpp
     renderer/passes/dfg_lut_generator.cpp
+    renderer/passes/hdri_cubemap_generator.cpp
     renderer/passes/visibility_pass.cpp
     renderer/passes/hiz_pass.cpp
     renderer/passes/tonemap_pass.cpp

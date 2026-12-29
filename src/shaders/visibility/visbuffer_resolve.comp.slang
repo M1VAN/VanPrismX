@@ -49,6 +49,11 @@ float3 EvaluateSkyBackground(GpuFrameUniforms* frame, float2 pixelCenter, float2
     float4 worldNear = mul(frame->invViewProj, float4(ndc, 1.0, 1.0));
     float4 worldMid  = mul(frame->invViewProj, float4(ndc, 0.5, 1.0));
     float3 rayDir = normalize((worldMid.xyz / worldMid.w) - (worldNear.xyz / worldNear.w));
+    if (frame->prefilteredEnvCubemapIdx != 0u) {
+        return g_cubemaps[NonUniformResourceIndex(frame->prefilteredEnvCubemapIdx - 1u)]
+            .SampleLevel(g_samplers[k_SamplerLinearClampNoMips], rayDir, 0.0)
+            .rgb;
+    }
     return EvaluateProceduralSky(
         rayDir,
         normalize(frame->sunDirAndIntensity.xyz),

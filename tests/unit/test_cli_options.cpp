@@ -23,6 +23,7 @@ TEST(CliOptionsTest, DefaultArgsReturnZeroedOptions) {
     EXPECT_FALSE(opts->gpuAv);
     EXPECT_FALSE(opts->shaderPrintf);
     EXPECT_FALSE(opts->disableRt);
+    EXPECT_TRUE(opts->hdriPath.empty());
 }
 
 TEST(CliOptionsTest, ParsesAllValidFlags) {
@@ -33,7 +34,8 @@ TEST(CliOptionsTest, ParsesAllValidFlags) {
         "--sync-val",
         "--gpu-av",
         "--shader-printf",
-        "--disable-rt"
+        "--disable-rt",
+        "--hdri", "assets/hdri/studio.exr"
     });
     ASSERT_TRUE(opts.has_value());
     EXPECT_EQ(opts->smokeFrames, 5u);
@@ -42,6 +44,17 @@ TEST(CliOptionsTest, ParsesAllValidFlags) {
     EXPECT_TRUE(opts->gpuAv);
     EXPECT_TRUE(opts->shaderPrintf);
     EXPECT_TRUE(opts->disableRt);
+    EXPECT_EQ(opts->hdriPath, std::filesystem::path("assets/hdri/studio.exr"));
+}
+
+TEST(CliOptionsTest, RejectsMissingOrEmptyHdriPath) {
+    const auto missing = Parse({ "VanPrismX", "--hdri" });
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error(), vpx::app::CliParseError::MissingValue);
+
+    const auto empty = Parse({ "VanPrismX", "--hdri", "" });
+    ASSERT_FALSE(empty.has_value());
+    EXPECT_EQ(empty.error(), vpx::app::CliParseError::InvalidValue);
 }
 
 TEST(CliOptionsTest, RejectsInvalidSmokeFramesValues) {

@@ -31,6 +31,7 @@ struct FrameUniformsBuildInfo {
     uint32_t rtFlags = 0u;
     float sunAngularRadiusRad = 0.0f;
     uint32_t dfgLutTexIdx = 0u;
+    uint32_t envCubemapIdx = 0u;
     uint32_t debugMode = 0u;
     uint32_t toneMapMode = 0u;
     float exposureEV = 0.0f;

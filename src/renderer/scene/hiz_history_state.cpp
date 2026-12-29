@@ -83,7 +83,7 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .cullingParamsAddr = info.culler->GetCullingParamsAddress(info.frameIndex),
         .cullingOutputAddr = info.culler->GetCullingOutputAddress(info.frameIndex),
         .dfgLutTexIdx = info.dfgLutTexIdx,
-        .prefilteredEnvCubemapIdx = 0u,
+        .prefilteredEnvCubemapIdx = info.envCubemapIdx,
         .debugMode = info.debugMode,
         .toneMapMode = info.toneMapMode,
         .totalMeshlets = info.model->GetTotalMeshlets(),

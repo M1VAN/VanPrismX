@@ -3,6 +3,7 @@
 #include "core/platform/input_state.h"
 #include "core/platform/window.h"
 #include "renderer/passes/dfg_lut_generator.h"
+#include "renderer/passes/hdri_cubemap_generator.h"
 #include "renderer/passes/hiz_pass.h"
 #include "renderer/passes/resolve_pass.h"
 #include "renderer/passes/shadow_ray_pass.h"
@@ -58,6 +59,7 @@ struct RendererCreateInfo {
     core::JobSystem* jobSystem = nullptr;
     std::string_view appName = "VanPrismX Engine";
     std::filesystem::path initialModelPath = "assets/models/DragonDispersion.gltf";
+    std::filesystem::path initialHdriPath;
     bool vsync = true;
     bool enableValidationLayers = true;
     bool forceValidationInRelease = false;
@@ -102,6 +104,9 @@ public:
 
     // Non-blocking 4-stage async model load (I/O parse -> parallel meshlet bake -> DMA -> graphics acquire/swap)
     void RequestModelLoadAsync(const std::filesystem::path& gltfPath) noexcept;
+
+    // Loads a .hdr or .exr equirectangular environment map into a bindless cubemap + Non-Uniform Z++ SAT.
+    [[nodiscard]] bool LoadHdriEnvironment(const std::filesystem::path& hdriPath) noexcept;
 
     void OnResize(uint32_t width, uint32_t height) noexcept;
 
@@ -166,6 +171,7 @@ private:
     std::unique_ptr<UiPass> m_uiPass;
     TracyVkCtx m_tracyGpuCtx = nullptr;
     DfgLutAsset m_dfgLut;
+    HdriEnvironmentAsset m_hdriEnv;
 
     std::unique_ptr<MeshletModel> m_model;
     std::unique_ptr<AccelerationStructureManager> m_asManager;

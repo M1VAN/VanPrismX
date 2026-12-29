@@ -165,3 +165,12 @@ if(VPX_BUILD_TESTS)
         endif()
     endforeach()
 endif()
+
+# 12. tinyexr (OpenEXR Loader, BSD-3-Clause; SOURCE_SUBDIR skips upstream sample/test CMakeLists)
+FetchContent_Declare(
+    tinyexr
+    GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
+    GIT_TAG        v1.0.9
+    SOURCE_SUBDIR  deps/miniz
+)
+FetchContent_MakeAvailable(tinyexr)

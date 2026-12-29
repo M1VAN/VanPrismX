@@ -27,6 +27,7 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/visbuffer_debug.slang"
     "${SHADER_SRC_DIR}/common/z_sampling.slang"
     "${SHADER_SRC_DIR}/common/rt_shadow.slang"
+    "${SHADER_SRC_DIR}/common/hdri_sampling.slang"
 )
 
 if(NOT VPX_SANITIZER STREQUAL "OFF")
@@ -82,6 +83,7 @@ vpx_add_slang_shader("visibility/meshlet_mask.mesh.slang"        mesh     "meshl
 vpx_add_slang_shader("visibility/meshlet_mask.frag.slang"        fragment "meshlet_mask.frag.spv")
 vpx_add_slang_shader("visibility/visbuffer_resolve.comp.slang"   compute  "visbuffer_resolve.comp.spv")
 vpx_add_slang_shader("ibl/dfg_lut.comp.slang"                    compute  "dfg_lut.comp.spv")
+vpx_add_slang_shader("ibl/equirect_to_cubemap.comp.slang"        compute  "equirect_to_cubemap.comp.spv")
 vpx_add_slang_shader("post/fullscreen.mesh.slang"                mesh     "fullscreen.mesh.spv")
 vpx_add_slang_shader("post/tonemap.frag.slang"                   fragment "tonemap.frag.spv")
 vpx_add_slang_shader("hiz/hiz_mip0.comp.slang"                   compute  "hiz_mip0.comp.spv")
@@ -98,6 +100,7 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/meshlet_mask.frag.spv"
         "${SHADER_BIN_DIR}/visbuffer_resolve.comp.spv"
         "${SHADER_BIN_DIR}/dfg_lut.comp.spv"
+        "${SHADER_BIN_DIR}/equirect_to_cubemap.comp.spv"
         "${SHADER_BIN_DIR}/fullscreen.mesh.spv"
         "${SHADER_BIN_DIR}/tonemap.frag.spv"
         "${SHADER_BIN_DIR}/hiz_mip0.comp.spv"
