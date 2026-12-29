@@ -122,7 +122,8 @@ target_include_directories(vpx_assets PUBLIC
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/include"
 )
-target_link_libraries(vpx_assets PUBLIC vpx_core fastgltf ktx)
+find_package(Threads REQUIRED)
+target_link_libraries(vpx_assets PUBLIC vpx_core fastgltf ktx PRIVATE Threads::Threads)
 
 # 5. Renderer Module
 add_library(vpx_renderer STATIC

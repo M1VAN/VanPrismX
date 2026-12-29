@@ -5,6 +5,7 @@
 #include "rhi/pipeline/compute_pipeline.h"
 #include "rhi/resources/sampler.h"
 #include "rhi/vulkan/barriers.h"
+#include "rhi/vulkan/debug_utils.h"
 #include "rhi/vulkan/immediate_submit.h"
 #include "rhi/vulkan/vk_check.h"
 
@@ -12,6 +13,24 @@
 #include <span>
 
 namespace vpx::renderer {
+
+namespace {
+
+struct ScopedImageView {
+    VkDevice device = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+
+    explicit ScopedImageView(VkDevice dev) noexcept : device(dev) {}
+    ~ScopedImageView() {
+        if (device != VK_NULL_HANDLE && view != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, view, nullptr);
+        }
+    }
+    ScopedImageView(const ScopedImageView&) = delete;
+    ScopedImageView& operator=(const ScopedImageView&) = delete;
+};
+
+} // namespace
 
 std::string_view HdriGenErrorToString(HdriGenError error) noexcept {
     switch (error) {
@@ -86,7 +105,6 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
     }
 
     // VUID: VK_IMAGE_VIEW_TYPE_CUBE cannot be bound as STORAGE_IMAGE; create a temporary 2D_ARRAY storage view.
-    VkImageView cubeStorageView = VK_NULL_HANDLE;
     const VkImageViewCreateInfo storageViewInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = cubeRes.value()->GetHandle(),
@@ -100,11 +118,15 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
             .layerCount = 6u
         }
     };
-    const VkResult viewRes = vkCreateImageView(context.GetDevice(), &storageViewInfo, nullptr, &cubeStorageView);
+    ScopedImageView cubeStorageView(context.GetDevice());
+    const VkResult viewRes = vkCreateImageView(context.GetDevice(), &storageViewInfo, nullptr, &cubeStorageView.view);
     VPX_VK_CHECK(viewRes, "vkCreateImageView (HDRI 2D_ARRAY storage)");
     if (viewRes != VK_SUCCESS) {
         return std::unexpected(HdriGenError::StorageViewCreationFailed);
     }
+    rhi::SetDebugObjectName(
+        context.GetDevice(), VK_OBJECT_TYPE_IMAGE_VIEW, cubeStorageView.view, "HDRI_CubemapStorage2DArrayView"
+    );
 
     // 3. Allocate DeviceLocal BDA buffers + staging for 64 KiB SAT rects and 32 KiB split tree
     const size_t rectsBytes = hdriData.sat.satRects.size() * sizeof(glm::vec4);
@@ -132,7 +154,6 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
         .debugName = "HDRI_SatStaging"
     });
     if (!rectsBufRes.has_value() || !treeBufRes.has_value() || !satStagingRes.has_value()) {
-        vkDestroyImageView(context.GetDevice(), cubeStorageView, nullptr);
         return std::unexpected(HdriGenError::BufferAllocationFailed);
     }
     satStagingRes.value()->Upload(std::span<const glm::vec4>(hdriData.sat.satRects), 0u);
@@ -181,7 +202,6 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
     };
     auto pipeRes = rhi::ComputePipeline::Create(context, pipeInfo);
     if (!samplerRes.has_value() || !pipeRes.has_value()) {
-        vkDestroyImageView(context.GetDevice(), cubeStorageView, nullptr);
         return std::unexpected(HdriGenError::PipelineCreationFailed);
     }
 
@@ -207,19 +227,62 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
                 VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                 VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT
             );
-            const VkBufferImageCopy eqCopy{
+            const VkBufferImageCopy2 eqCopy{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
                 .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1u },
                 .imageExtent = { hdriData.width, hdriData.height, 1u }
             };
-            vkCmdCopyBufferToImage(
-                cmd, eqStagingRes.value()->GetHandle(), eqImgRes.value()->GetHandle(),
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &eqCopy
-            );
+            const VkCopyBufferToImageInfo2 eqCopyInfo{
+                .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2,
+                .srcBuffer = eqStagingRes.value()->GetHandle(),
+                .dstImage = eqImgRes.value()->GetHandle(),
+                .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .regionCount = 1u,
+                .pRegions = &eqCopy
+            };
+            vkCmdCopyBufferToImage2(cmd, &eqCopyInfo);
 
-            const VkBufferCopy rectsCopy{ .srcOffset = 0u, .dstOffset = 0u, .size = rectsBytes };
-            const VkBufferCopy treeCopy{ .srcOffset = rectsBytes, .dstOffset = 0u, .size = treeBytes };
-            vkCmdCopyBuffer(cmd, satStagingRes.value()->GetHandle(), rectsBufRes.value()->GetHandle(), 1u, &rectsCopy);
-            vkCmdCopyBuffer(cmd, satStagingRes.value()->GetHandle(), treeBufRes.value()->GetHandle(), 1u, &treeCopy);
+            const VkBufferCopy2 rectsRegion{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2,
+                .srcOffset = 0u,
+                .dstOffset = 0u,
+                .size = rectsBytes
+            };
+            const VkCopyBufferInfo2 rectsCopyInfo{
+                .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2,
+                .srcBuffer = satStagingRes.value()->GetHandle(),
+                .dstBuffer = rectsBufRes.value()->GetHandle(),
+                .regionCount = 1u,
+                .pRegions = &rectsRegion
+            };
+            vkCmdCopyBuffer2(cmd, &rectsCopyInfo);
+
+            const VkBufferCopy2 treeRegion{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2,
+                .srcOffset = rectsBytes,
+                .dstOffset = 0u,
+                .size = treeBytes
+            };
+            const VkCopyBufferInfo2 treeCopyInfo{
+                .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2,
+                .srcBuffer = satStagingRes.value()->GetHandle(),
+                .dstBuffer = treeBufRes.value()->GetHandle(),
+                .regionCount = 1u,
+                .pRegions = &treeRegion
+            };
+            vkCmdCopyBuffer2(cmd, &treeCopyInfo);
+
+            // Make SAT rects & split tree BDA buffers visible to future compute shader reads.
+            rhi::CmdBufferBarrier(
+                cmd, rectsBufRes.value()->GetHandle(),
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+            );
+            rhi::CmdBufferBarrier(
+                cmd, treeBufRes.value()->GetHandle(),
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+            );
 
             // Transition equirect -> SHADER_READ_ONLY_OPTIMAL, cubemap (6 layers) -> GENERAL
             const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
@@ -246,7 +309,7 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
             };
             const VkDescriptorImageInfo sampInfo{ .sampler = samplerRes.value()->GetHandle() };
             const VkDescriptorImageInfo cubeOutInfo{
-                .imageView = cubeStorageView,
+                .imageView = cubeStorageView.view,
                 .imageLayout = VK_IMAGE_LAYOUT_GENERAL
             };
             const std::array<VkWriteDescriptorSet, 3> writes = {{
@@ -294,7 +357,6 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
         }
     );
 
-    vkDestroyImageView(context.GetDevice(), cubeStorageView, nullptr);
     if (!submitRes.has_value()) {
         return std::unexpected(HdriGenError::DispatchFailed);
     }
@@ -307,12 +369,12 @@ std::expected<HdriEnvironmentAsset, HdriGenError> GenerateHdriEnvironment(
     VPX_LOG_INFO(Render, "Generated {}x{}x6 HDRI Environment Cubemap (cubemap slot {}) + {} KiB SAT",
                  faceResolution, faceResolution, regRes.value().GetIndex(), (rectsBytes + treeBytes) / 1024u);
 
-    return HdriEnvironmentAsset{
-        .cubemap = std::move(cubeRes.value()),
-        .cubemapHandle = regRes.value(),
-        .satRectsBuffer = std::move(rectsBufRes.value()),
-        .splitTreeBuffer = std::move(treeBufRes.value())
-    };
+    HdriEnvironmentAsset asset;
+    asset.cubemap = std::move(cubeRes.value());
+    asset.cubemapHandle = regRes.value();
+    asset.satRectsBuffer = std::move(rectsBufRes.value());
+    asset.splitTreeBuffer = std::move(treeBufRes.value());
+    return asset;
 }
 
 } // namespace vpx::renderer
