@@ -13,6 +13,11 @@ public static const uint k_HiZFlagEnableTwoPhase      = 1u << 1;
 public static const uint k_HiZFlagHistoryValid        = 1u << 2;
 public static const uint k_HiZFlagIsPhase2            = 1u << 3;
 
+public static const uint k_RtFlagEnableShadows        = 1u << 0;
+public static const uint k_RtFlagEnableSoftSun        = 1u << 1;
+public static const uint k_RtFlagEnableTerminatorFix  = 1u << 2;
+public static const uint k_RtFlagDebugMaskHeatmap     = 1u << 3;
+
 public static const uint k_MaxMeshWorkGroupCountX     = 65535u;
 
 public struct VertexPosition {
@@ -57,7 +62,7 @@ public struct GpuMaterial {
     public uint flags;
 };
 
-// 736-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h)
+// 768-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h)
 public struct GpuFrameUniforms {
     public float4x4 viewProj;
     public float4x4 invViewProj;
@@ -101,6 +106,13 @@ public struct GpuFrameUniforms {
     public uint64_t phase2CandidatesAddr;
     public uint hizFlags;
     public uint _pad2;
+
+    public uint64_t rtIndicesAddr;
+    public uint64_t rtTriMaterialAddr;
+    public uint opaqueTriangleCount;
+    public uint rtFlags;
+    public float sunAngularRadiusRad;
+    public uint frameIndex;
 };
 
 // 32-byte GPU-only atomic counters shared between Compute Culler, Finalize, and Direct Mesh Shaders

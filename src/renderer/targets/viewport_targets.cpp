@@ -12,6 +12,7 @@ std::string_view ViewportTargetsErrorToString(ViewportTargetsError error) noexce
         case ViewportTargetsError::VisibilityBufferFailed: return "VisibilityBuffer creation/resize failed";
         case ViewportTargetsError::HdrColorBufferFailed:   return "HdrColorBuffer creation/resize failed";
         case ViewportTargetsError::HiZPyramidFailed:       return "HiZPyramid creation/resize failed";
+        case ViewportTargetsError::ShadowMaskFailed:       return "ShadowMaskBuffer creation/resize failed";
     }
     return "Unknown ViewportTargets Error";
 }
@@ -62,6 +63,19 @@ ViewportTargets::Create(
     }
     targets->m_hizPyramid = std::move(hizRes.value());
 
+    if (context.GetGpuInfo().rayTracing.rayQuerySupported) {
+        auto shadowRes = ShadowMaskBuffer::Create(context, bindlessHeap, {
+            .width = width,
+            .height = height,
+            .debugName = "MainShadowMask"
+        });
+        if (!shadowRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create ShadowMaskBuffer: {}", ShadowMaskErrorToString(shadowRes.error()));
+            return std::unexpected(ViewportTargetsError::ShadowMaskFailed);
+        }
+        targets->m_shadowMask = std::move(shadowRes.value());
+    }
+
     return targets;
 }
 
@@ -85,10 +99,17 @@ ViewportTargets::Resize(uint32_t width, uint32_t height) noexcept {
             return std::unexpected(ViewportTargetsError::HiZPyramidFailed);
         }
     }
+    if (m_shadowMask) {
+        if (auto res = m_shadowMask->Resize(width, height); !res) {
+            VPX_LOG_ERROR(Render, "ShadowMaskBuffer resize failed: {}", ShadowMaskErrorToString(res.error()));
+            return std::unexpected(ViewportTargetsError::ShadowMaskFailed);
+        }
+    }
     return {};
 }
 
 void ViewportTargets::Destroy() noexcept {
+    m_shadowMask.reset();
     m_hizPyramid.reset();
     m_hdrSceneColor.reset();
     m_visibilityBuffer.reset();

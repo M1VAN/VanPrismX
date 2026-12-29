@@ -13,6 +13,12 @@ inline constexpr uint32_t k_HiZFlagEnableTwoPhase = 1u << 1;
 inline constexpr uint32_t k_HiZFlagHistoryValid   = 1u << 2;
 inline constexpr uint32_t k_HiZFlagIsPhase2       = 1u << 3;
 
+// Bit flags for GpuFrameUniforms::rtFlags
+inline constexpr uint32_t k_RtFlagEnableShadows       = 1u << 0;
+inline constexpr uint32_t k_RtFlagEnableSoftSun       = 1u << 1;
+inline constexpr uint32_t k_RtFlagEnableTerminatorFix = 1u << 2;
+inline constexpr uint32_t k_RtFlagDebugMaskHeatmap    = 1u << 3;
+
 // Ring-buffered per-frame uniform block (256-byte aligned slots in Upload BDA buffer)
 struct alignas(16) GpuFrameUniforms {
     glm::mat4 viewProj{ 1.0f };                                // Offset 0
@@ -59,16 +65,30 @@ struct alignas(16) GpuFrameUniforms {
     uint64_t visibleMaskIdsAddr = 0;                           // Offset 712
     uint64_t phase2CandidatesAddr = 0;                         // Offset 720
     uint32_t hizFlags = 0;                                     // Offset 728
-    uint32_t _pad2 = 0;                                        // Offset 732 -> 736 bytes (16-byte aligned)
+    uint32_t _pad2 = 0;                                        // Offset 732
+
+    // Ray Tracing state (Offset 736..767 -> 768 bytes, fits existing slot stride!)
+    uint64_t rtIndicesAddr = 0;                                // Offset 736
+    uint64_t rtTriMaterialAddr = 0;                            // Offset 744
+    uint32_t opaqueTriangleCount = 0;                          // Offset 752
+    uint32_t rtFlags = 0;                                      // Offset 756
+    float sunAngularRadiusRad = 0.0f;                          // Offset 760
+    uint32_t frameIndex = 0;                                   // Offset 764 -> 768 bytes
 };
 
-static_assert(sizeof(GpuFrameUniforms) == 736, "GpuFrameUniforms must be 736 bytes");
+static_assert(sizeof(GpuFrameUniforms) == 768, "GpuFrameUniforms must be 768 bytes");
 static_assert(offsetof(GpuFrameUniforms, vertexPositionsAddr) == 352, "GpuFrameUniforms BDA offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, dfgLutTexIdx) == 424, "GpuFrameUniforms metadata offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, view) == 464, "GpuFrameUniforms view offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, hizParams) == 688, "GpuFrameUniforms hizParams offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, visibleOpaqueIdsAddr) == 704, "GpuFrameUniforms visibleOpaqueIdsAddr offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, hizFlags) == 728, "GpuFrameUniforms hizFlags offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, rtIndicesAddr) == 736, "GpuFrameUniforms rtIndicesAddr offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, rtTriMaterialAddr) == 744, "GpuFrameUniforms rtTriMaterialAddr offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, opaqueTriangleCount) == 752, "GpuFrameUniforms opaqueTriangleCount offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, rtFlags) == 756, "GpuFrameUniforms rtFlags offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, sunAngularRadiusRad) == 760, "GpuFrameUniforms sunAngularRadiusRad offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, frameIndex) == 764, "GpuFrameUniforms frameIndex offset mismatch");
 
 constexpr size_t k_FrameUniformsSlotStride = 768; // 3 * 256 B alignment for ring-buffered slots
 static_assert(k_FrameUniformsSlotStride >= sizeof(GpuFrameUniforms), "Slot stride must fit GpuFrameUniforms");

@@ -156,19 +156,11 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         return;
     }
 
-    // Batch VisibilityBuffer (COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL)
-    // and HdrColorBuffer (UNDEFINED -> GENERAL) into a single Sync2 barrier.
-    const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
-        rhi::MakeImageBarrier(
-            params.visibilityBuffer.GetImage(),
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-        ),
-        rhi::MakeImageBarrier(
+    // When ShadowRayPass already transitioned VisibilityBuffer to SHADER_READ_ONLY_OPTIMAL,
+    // only transition HdrColorBuffer to avoid a duplicate-layout VVL/SyncVal error.
+    if (params.visBufferAlreadyShaderRead) {
+        rhi::CmdImageBarrier(
+            cmd,
             params.hdrColorBuffer.GetImage(),
             VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_GENERAL,
@@ -176,9 +168,30 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
             VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-        )
-    }};
-    rhi::CmdImageBarriers(cmd, preBarriers);
+        );
+    } else {
+        const std::array<VkImageMemoryBarrier2, 2> preBarriers = {{
+            rhi::MakeImageBarrier(
+                params.visibilityBuffer.GetImage(),
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+            ),
+            rhi::MakeImageBarrier(
+                params.hdrColorBuffer.GetImage(),
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            )
+        }};
+        rhi::CmdImageBarriers(cmd, preBarriers);
+    }
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline->GetHandle());
 
@@ -209,7 +222,9 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         .screenExtent = { params.screenExtent.width, params.screenExtent.height },
         .hizTexIdx = params.hizTexIdx,
         .hizMipPreview = params.hizMipPreview,
-        .hizExtent = { params.hizExtent.width, params.hizExtent.height }
+        .hizExtent = { params.hizExtent.width, params.hizExtent.height },
+        .shadowMaskTexIdx = params.shadowMaskTexIdx,
+        ._pad = 0u
     };
 
     vkCmdPushConstants(

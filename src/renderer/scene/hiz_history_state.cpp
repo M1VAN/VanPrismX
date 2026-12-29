@@ -99,7 +99,13 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .visibleOpaqueIdsAddr = info.culler->GetVisibleOpaqueIdsAddress(),
         .visibleMaskIdsAddr = info.culler->GetVisibleMaskIdsAddress(),
         .phase2CandidatesAddr = info.culler->GetPhase2CandidateIdsAddress(),
-        .hizFlags = decision.hizFlags
+        .hizFlags = decision.hizFlags,
+        .rtIndicesAddr = info.model->GetRtIndexBufferAddress(),
+        .rtTriMaterialAddr = info.model->GetRtTriMaterialBufferAddress(),
+        .opaqueTriangleCount = info.model->GetOpaqueTriangleCount(),
+        .rtFlags = info.rtFlags,
+        .sunAngularRadiusRad = info.sunAngularRadiusRad,
+        .frameIndex = info.rtFrameCounter
     };
 }
 

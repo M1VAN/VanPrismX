@@ -8,7 +8,7 @@ from typing import Any
 
 EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
     "GpuFrameUniforms": (
-        736,
+        768,
         {
             "viewProj": 0,
             "invViewProj": 64,
@@ -47,6 +47,12 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "phase2CandidatesAddr": 720,
             "hizFlags": 728,
             "_pad2": 732,
+            "rtIndicesAddr": 736,
+            "rtTriMaterialAddr": 744,
+            "opaqueTriangleCount": 752,
+            "rtFlags": 756,
+            "sunAngularRadiusRad": 760,
+            "frameIndex": 764,
         },
     ),
     "GpuCullCounters": (

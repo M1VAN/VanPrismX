@@ -36,6 +36,8 @@ struct ResolvePassParams {
     uint32_t hizTexIdx = 0;
     int32_t hizMipPreview = -1; // -1 = off, >= 0 = preview mip level
     VkExtent2D hizExtent{ 0, 0 };
+    uint32_t shadowMaskTexIdx = 0;
+    bool visBufferAlreadyShaderRead = false;
     TracyVkCtx gpuProfileCtx = nullptr;
 };
 
@@ -45,8 +47,10 @@ struct alignas(8) ResolvePushConstants {
     uint32_t hizTexIdx = 0;
     int32_t hizMipPreview = -1;
     glm::uvec2 hizExtent{ 0, 0 };
+    uint32_t shadowMaskTexIdx = 0;
+    uint32_t _pad = 0;
 };
-static_assert(sizeof(ResolvePushConstants) == 32, "ResolvePushConstants must be exactly 32 bytes");
+static_assert(sizeof(ResolvePushConstants) == 40, "ResolvePushConstants must be exactly 40 bytes");
 
 // Pass Creation Info
 struct ResolvePassCreateInfo {

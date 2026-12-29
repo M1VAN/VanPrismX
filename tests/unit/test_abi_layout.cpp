@@ -1,6 +1,7 @@
 #include "core/geometry.h"
 #include "renderer/passes/hiz_pass.h"
 #include "renderer/passes/resolve_pass.h"
+#include "renderer/passes/shadow_ray_pass.h"
 #include "renderer/passes/visibility_pass.h"
 #include "renderer/scene/frame_uniforms.h"
 #include "renderer/scene/gpu_material.h"
@@ -65,7 +66,7 @@ static_assert(offsetof(vpx::renderer::GpuMaterial, ior) == 88u);
 static_assert(offsetof(vpx::renderer::GpuMaterial, flags) == 92u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuFrameUniforms>);
-static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 736u);
+static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 768u);
 static_assert(alignof(vpx::renderer::GpuFrameUniforms) == 16u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, viewProj) == 0u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, invViewProj) == 64u);
@@ -89,6 +90,12 @@ static_assert(offsetof(vpx::renderer::GpuFrameUniforms, visibleOpaqueIdsAddr) ==
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, visibleMaskIdsAddr) == 712u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, phase2CandidatesAddr) == 720u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hizFlags) == 728u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, rtIndicesAddr) == 736u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, rtTriMaterialAddr) == 744u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, opaqueTriangleCount) == 752u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, rtFlags) == 756u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, sunAngularRadiusRad) == 760u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, frameIndex) == 764u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuCullingParams>);
 static_assert(sizeof(vpx::renderer::GpuCullingParams) == 128u);
@@ -139,20 +146,28 @@ static_assert(offsetof(vpx::renderer::MeshletPushConstants, isPhase2) == 24u);
 static_assert(offsetof(vpx::renderer::MeshletPushConstants, _pad) == 28u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::ResolvePushConstants>);
-static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 32u);
+static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 40u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, frameUniformsAddr) == 0u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, screenExtent) == 8u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizTexIdx) == 16u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizMipPreview) == 20u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizExtent) == 24u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, shadowMaskTexIdx) == 32u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::HiZPassPushConstants>);
 static_assert(sizeof(vpx::renderer::HiZPassPushConstants) == 16u);
+
+static_assert(std::is_trivially_copyable_v<vpx::renderer::ShadowRayPushConstants>);
+static_assert(sizeof(vpx::renderer::ShadowRayPushConstants) == 24u);
+static_assert(offsetof(vpx::renderer::ShadowRayPushConstants, frameUniformsAddr) == 0u);
+static_assert(offsetof(vpx::renderer::ShadowRayPushConstants, screenExtent) == 8u);
+static_assert(offsetof(vpx::renderer::ShadowRayPushConstants, terminatorStrength) == 16u);
+static_assert(offsetof(vpx::renderer::ShadowRayPushConstants, _pad) == 20u);
 static_assert(offsetof(vpx::renderer::HiZPassPushConstants, srcExtent) == 0u);
 static_assert(offsetof(vpx::renderer::HiZPassPushConstants, dstExtent) == 8u);
 
 TEST(AbiLayoutTest, GpuStructsMatchScalarLayout) {
-    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 736u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 768u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuMaterial), 96u);
     EXPECT_EQ(sizeof(vpx::renderer::Meshlet), 16u);
     EXPECT_EQ(sizeof(vpx::renderer::MeshletBounds), 32u);
