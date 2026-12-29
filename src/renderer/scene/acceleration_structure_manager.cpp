@@ -205,7 +205,7 @@ bool AccelerationStructureManager::RecordBlasBuild(
     uint32_t frameIndex,
     uint64_t currentTimeline,
     const MeshletModel& model,
-    TracyVkCtx gpuProfileCtx
+    [[maybe_unused]] TracyVkCtx gpuProfileCtx
 ) noexcept {
     const VkDeviceAddress vertexAddr = model.GetVertexPositionBufferAddress();
     const VkDeviceAddress indexAddr = model.GetRtIndexBufferAddress();
@@ -352,7 +352,7 @@ void AccelerationStructureManager::RecordCompactionIfReady(
     VkCommandBuffer cmd,
     uint64_t currentTimeline,
     uint64_t completedTimeline,
-    TracyVkCtx gpuProfileCtx
+    [[maybe_unused]] TracyVkCtx gpuProfileCtx
 ) noexcept {
     if (!m_compactionPending || !m_blas || completedTimeline < m_compactionBuildTimeline) {
         return;
@@ -432,7 +432,7 @@ void AccelerationStructureManager::RecordTlasBuild(
     uint64_t currentTimeline,
     bool blasBuiltThisCmd,
     const glm::mat4& modelMatrix,
-    TracyVkCtx gpuProfileCtx
+    [[maybe_unused]] TracyVkCtx gpuProfileCtx
 ) noexcept {
     if (!m_tlasDirty || !m_blas) {
         return;
