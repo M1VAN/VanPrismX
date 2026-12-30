@@ -62,7 +62,7 @@ public struct GpuMaterial {
     public uint flags;
 };
 
-// 768-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h)
+// 832-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h, 1024 B ring slot stride)
 public struct GpuFrameUniforms {
     public float4x4 viewProj;
     public float4x4 invViewProj;
@@ -113,6 +113,55 @@ public struct GpuFrameUniforms {
     public uint rtFlags;
     public float sunAngularRadiusRad;
     public uint frameIndex;
+
+    public uint64_t emissiveTrianglesAddr;
+    public uint64_t emissiveCdfAddr;
+    public uint64_t hdriSatRectsAddr;
+    public uint64_t hdriSplitTreeAddr;
+    public uint emissiveTriangleCount;
+    public uint restirReuseTexIdx[3];
+    public float totalEmissiveFlux;
+    public uint _pad3[3];
+};
+
+public static const uint k_RtFlagEnableRestirDi      = 1u << 4;
+public static const uint k_RtFlagEnableHdriLights    = 1u << 5;
+
+public static const uint k_RestirLightNone = 0xFFFFFFFEu;
+public static const uint k_RestirLightHdri = 0xFFFFFFFFu;
+
+// 64-byte emissive triangle descriptor (matches src/renderer/scene/gpu_restir_types.h)
+public struct GpuEmissiveTriangle {
+    public float3 p0;
+    public float area;
+    public float3 p1;
+    public uint materialIdx;
+    public float3 p2;
+    public float flux;
+    public float3 radiance;
+    public uint _pad;
+};
+
+// 32-byte presampled light tile entry (matches src/renderer/scene/gpu_restir_types.h)
+public struct GpuPresampledLight {
+    public float3 positionOrDir;
+    public float invPdf;
+    public float3 radiance;
+    public uint lightIndex;
+};
+
+// 64-byte cache-line-aligned ReSTIR DI reservoir (matches src/renderer/scene/gpu_restir_types.h)
+public struct GpuDiReservoir {
+    public float3 targetPosOrDir;
+    public uint lightIndex;
+    public float3 radiance;
+    public float weightSum;
+    public float3 rgbVectorWeight;
+    public float W;
+    public uint M;
+    public uint randomSeed;
+    public uint octLightNormal;
+    public float targetPdf;
 };
 
 // 32-byte GPU-only atomic counters shared between Compute Culler, Finalize, and Direct Mesh Shaders

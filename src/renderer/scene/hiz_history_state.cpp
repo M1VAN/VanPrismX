@@ -91,10 +91,10 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .maskMeshletCount = info.model->GetMaskMeshletCount(),
         .time = info.totalTime,
         .view = view,
-        .prevView = m_historyValid ? m_prevView : view,
-        .prevViewProj = m_historyValid ? m_prevViewProj : mvp,
+        .prevView = m_hasPrevCamera ? m_prevView : view,
+        .prevViewProj = m_hasPrevCamera ? m_prevViewProj : mvp,
         .projParams = projParams,
-        .prevProjParams = m_historyValid ? m_prevProjParams : projParams,
+        .prevProjParams = m_hasPrevCamera ? m_prevProjParams : projParams,
         .hizParams = hizParams,
         .visibleOpaqueIdsAddr = info.culler->GetVisibleOpaqueIdsAddress(),
         .visibleMaskIdsAddr = info.culler->GetVisibleMaskIdsAddress(),
@@ -105,7 +105,14 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .opaqueTriangleCount = info.model->GetOpaqueTriangleCount(),
         .rtFlags = info.rtFlags,
         .sunAngularRadiusRad = info.sunAngularRadiusRad,
-        .frameIndex = info.rtFrameCounter
+        .frameIndex = info.rtFrameCounter,
+        .emissiveTrianglesAddr = info.model->GetEmissiveTriangleBufferAddress(),
+        .emissiveCdfAddr = info.model->GetEmissiveCdfBufferAddress(),
+        .hdriSatRectsAddr = info.hdriSatRectsAddr,
+        .hdriSplitTreeAddr = info.hdriSplitTreeAddr,
+        .emissiveTriangleCount = info.model->GetEmissiveTriangleCount(),
+        .restirReuseTexIdx = { 0u, 0u, 0u },
+        .totalEmissiveFlux = info.model->GetTotalEmissiveFlux()
     };
 }
 
@@ -121,6 +128,7 @@ void HiZHistoryState::CommitFrame(
     m_prevView = camera.GetViewMatrix();
     m_prevViewProj = camera.GetViewProjectionMatrix();
     m_prevProjParams = ComputeProjParams(camera);
+    m_hasPrevCamera = true;
     m_historyValid = decision.buildEndOfFrameHiZ;
 }
 

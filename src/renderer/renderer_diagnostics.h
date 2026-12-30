@@ -39,6 +39,7 @@ struct RendererSettings {
     bool freezeCullingView = false;
     bool enableRtShadows = true;
     bool enableTerminatorFix = true;
+    bool enableRestirDi = true;
 };
 
 // Plain-data read-only per-frame diagnostics snapshot exposed by Renderer for UI/telemetry.

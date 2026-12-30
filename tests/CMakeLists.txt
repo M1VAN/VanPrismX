@@ -11,6 +11,7 @@ add_executable(vpx_unit_tests
     unit/test_bindless_slot_allocator.cpp
     unit/test_rt_math.cpp
     unit/test_hdri_zpp.cpp
+    unit/test_restir_math.cpp
     # cli_options.cpp is compiled directly into VanPrismX in src/CMakeLists.txt
     "${PROJECT_SOURCE_DIR}/src/app/cli_options.cpp"
 )

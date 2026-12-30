@@ -127,6 +127,12 @@ public:
     [[nodiscard]] VkDeviceAddress GetRtTriMaterialBufferAddress() const noexcept {
         return m_rtTriMaterialBuffer ? m_rtTriMaterialBuffer->GetDeviceAddress() : 0;
     }
+    [[nodiscard]] VkDeviceAddress GetEmissiveTriangleBufferAddress() const noexcept {
+        return m_emissiveTriangleBuffer ? m_emissiveTriangleBuffer->GetDeviceAddress() : 0;
+    }
+    [[nodiscard]] VkDeviceAddress GetEmissiveCdfBufferAddress() const noexcept {
+        return m_emissiveCdfBuffer ? m_emissiveCdfBuffer->GetDeviceAddress() : 0;
+    }
 
     // Geometry & Partition Counts
     [[nodiscard]] uint32_t GetTotalMeshlets() const noexcept { return m_totalMeshlets; }
@@ -136,6 +142,8 @@ public:
     [[nodiscard]] uint32_t GetTotalTriangles() const noexcept { return m_totalTriangles; }
     [[nodiscard]] uint32_t GetOpaqueTriangleCount() const noexcept { return m_opaqueTriangleCount; }
     [[nodiscard]] uint32_t GetMaskTriangleCount() const noexcept { return m_maskTriangleCount; }
+    [[nodiscard]] uint32_t GetEmissiveTriangleCount() const noexcept { return m_emissiveTriangleCount; }
+    [[nodiscard]] float GetTotalEmissiveFlux() const noexcept { return m_totalEmissiveFlux; }
     [[nodiscard]] uint32_t GetMaterialCount() const noexcept { return m_materialCount; }
 
     // Bounding Sphere & Automatic Camera Framing
@@ -168,7 +176,10 @@ private:
         std::span<const uint32_t> rtIndices = {},
         std::span<const uint32_t> rtTriMaterials = {},
         uint32_t opaqueTriangleCount = 0,
-        uint32_t maskTriangleCount = 0
+        uint32_t maskTriangleCount = 0,
+        std::span<const GpuEmissiveTriangle> emissiveTriangles = {},
+        std::span<const float> emissiveCdf = {},
+        float totalEmissiveFlux = 0.0f
     ) noexcept;
 
     const rhi::Context* m_context = nullptr;
@@ -182,6 +193,8 @@ private:
     std::unique_ptr<rhi::Buffer> m_materialBuffer;
     std::unique_ptr<rhi::Buffer> m_rtIndexBuffer;
     std::unique_ptr<rhi::Buffer> m_rtTriMaterialBuffer;
+    std::unique_ptr<rhi::Buffer> m_emissiveTriangleBuffer;
+    std::unique_ptr<rhi::Buffer> m_emissiveCdfBuffer;
 
     std::vector<OwnedTexture> m_textures;
 
@@ -192,6 +205,8 @@ private:
     uint32_t m_totalTriangles = 0;
     uint32_t m_opaqueTriangleCount = 0;
     uint32_t m_maskTriangleCount = 0;
+    uint32_t m_emissiveTriangleCount = 0;
+    float m_totalEmissiveFlux = 0.0f;
     uint32_t m_materialCount = 0;
 
     glm::vec3 m_boundingCenter{ 0.0f };

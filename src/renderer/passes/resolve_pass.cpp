@@ -224,6 +224,8 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         .hizMipPreview = params.hizMipPreview,
         .hizExtent = { params.hizExtent.width, params.hizExtent.height },
         .shadowMaskTexIdx = params.shadowMaskTexIdx,
+        .restirDiTexIdx = params.restirDiTexIdx,
+        .restirDupTexIdx = params.restirDupTexIdx,
         ._pad = 0u
     };
 

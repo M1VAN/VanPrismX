@@ -310,7 +310,8 @@ void DrawRenderControlsSection(RenderDiagnosticsInfo& renderInfo) noexcept {
         "(Phase 2.7) RTGI Hit/Normal",
         "(Phase 2.7) Spatial Hash Grid",
         "(Phase 2.7) SVGF Raw vs Denoised",
-        "RT MASK Proceed() Heatmap"
+        "RT MASK Proceed() Heatmap",
+        "ReSTIR DI Duplication Map"
     };
     int currentDebug = static_cast<int>(renderInfo.debugMode);
     if (ImGui::Combo("Debug Mode", &currentDebug, debugModes, static_cast<int>(std::size(debugModes)))) {
@@ -415,6 +416,7 @@ void DrawRayTracingSection(RtDiagnosticsInfo& rtInfo) noexcept {
 
     ImGui::BeginDisabled(!rtInfo.rtSupported);
     ImGui::Checkbox("Enable RT Shadows", &rtInfo.enableRtShadows);
+    ImGui::Checkbox("Enable ReSTIR DI (Emissive + HDRI)", &rtInfo.enableRestirDi);
     ImGui::Checkbox("Enable Shadow Terminator Fix", &rtInfo.enableTerminatorFix);
     ImGui::SliderFloat("Sun Disk Angle (deg)", &rtInfo.sunDiskAngleDeg, 0.0f, 3.0f, "%.3f deg");
     ImGui::SliderFloat("Terminator Fix Strength", &rtInfo.terminatorFixStrength, 0.0f, 1.0f, "%.2f");

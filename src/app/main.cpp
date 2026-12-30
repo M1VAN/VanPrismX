@@ -88,7 +88,8 @@ void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGui
         .rtSupported = stats.rtSupported,
         .blasCompacted = stats.blasCompacted,
         .enableRtShadows = settings.enableRtShadows,
-        .enableTerminatorFix = settings.enableTerminatorFix
+        .enableTerminatorFix = settings.enableTerminatorFix,
+        .enableRestirDi = settings.enableRestirDi
     };
 
     imgui.DrawDiagnostics(stats.frameTimeMs, stats.fps, stats.vramGB, stats.gpuName, &camInfo, &cullingInfo, &renderInfo, &rtInfo);
@@ -102,6 +103,7 @@ void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGui
     settings.terminatorFixStrength = rtInfo.terminatorFixStrength;
     settings.enableRtShadows = rtInfo.enableRtShadows;
     settings.enableTerminatorFix = rtInfo.enableTerminatorFix;
+    settings.enableRestirDi = rtInfo.enableRestirDi;
     settings.enableFrustum = cullingInfo.enableFrustum;
     settings.enableCone = cullingInfo.enableCone;
     settings.enableHiZ = cullingInfo.enableHiZ;
