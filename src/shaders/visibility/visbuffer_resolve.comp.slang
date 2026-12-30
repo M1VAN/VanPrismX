@@ -13,6 +13,8 @@ struct ResolvePushConstants {
     int hizMipPreview;
     uint2 hizExtent;
     uint shadowMaskTexIdx;
+    uint restirDiTexIdx;
+    uint restirDupTexIdx;
     uint _pad;
 };
 
@@ -190,12 +192,20 @@ float3 ShadePbrMaterial(GpuFrameUniforms* frame, DecodedSurface ds, uint2 pixelC
         ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
         : 1.0;
     float3 directLight = EvaluateDirectPBR(s, ds.V, sunDir, sunRadiance, dfg) * shadowMask;
+    if (pushConstants.restirDiTexIdx != 0u) {
+        directLight += g_textures[pushConstants.restirDiTexIdx].Load(int3(pixelCoord, 0)).rgb;
+    }
 
-    float3 R = reflect(-ds.V, s.normal);
-    float skyInt = frame->sunColorAndSkyFallback.w;
-    float3 irradiance = EvaluateProceduralPrefilteredEnv(s.normal, 1.0, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
-    float3 prefilteredSpec = EvaluateProceduralPrefilteredEnv(R, s.roughness, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
-    float3 indirectLight = EvaluateSplitSumIBL(s, ds.V, dfg, irradiance, prefilteredSpec);
+    float3 indirectLight = float3(0.0);
+    // When ReSTIR DI is already integrating shadowed HDRI lighting, skip unshadowed procedural sky IBL to avoid double lighting.
+    bool restirIntegratingHdri = (pushConstants.restirDiTexIdx != 0u) && ((frame->rtFlags & k_RtFlagEnableHdriLights) != 0u);
+    if (!restirIntegratingHdri) {
+        float3 R = reflect(-ds.V, s.normal);
+        float skyInt = frame->sunColorAndSkyFallback.w;
+        float3 irradiance = EvaluateProceduralPrefilteredEnv(s.normal, 1.0, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
+        float3 prefilteredSpec = EvaluateProceduralPrefilteredEnv(R, s.roughness, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
+        indirectLight = EvaluateSplitSumIBL(s, ds.V, dfg, irradiance, prefilteredSpec);
+    }
 
     return directLight + indirectLight + s.emissive;
 }
@@ -256,6 +266,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
             ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
             : 0.0;
         outputHdrTexture[pixelCoord] = float4(GetProceedHeatmapColor(normIters), 1.0);
+        return;
+    }
+    if (frame->debugMode == 16u) {
+        float dupD = (pushConstants.restirDupTexIdx != 0u)
+            ? g_textures[pushConstants.restirDupTexIdx].Load(int3(pixelCoord, 0)).r
+            : 0.0;
+        outputHdrTexture[pixelCoord] = float4(GetProceedHeatmapColor(dupD), 1.0);
         return;
     }
 

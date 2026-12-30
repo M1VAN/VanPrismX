@@ -80,6 +80,7 @@ struct RtDiagnosticsInfo {
     bool blasCompacted = false;
     bool enableRtShadows = true;
     bool enableTerminatorFix = true;
+    bool enableRestirDi = true;
 };
 
 class ImGuiLayer final {

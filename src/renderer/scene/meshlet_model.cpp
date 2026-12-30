@@ -63,6 +63,8 @@ MeshletModel::MeshletModel(MeshletModel&& other) noexcept
     , m_materialBuffer(std::move(other.m_materialBuffer))
     , m_rtIndexBuffer(std::move(other.m_rtIndexBuffer))
     , m_rtTriMaterialBuffer(std::move(other.m_rtTriMaterialBuffer))
+    , m_emissiveTriangleBuffer(std::move(other.m_emissiveTriangleBuffer))
+    , m_emissiveCdfBuffer(std::move(other.m_emissiveCdfBuffer))
     , m_textures(std::move(other.m_textures))
     , m_totalMeshlets(std::exchange(other.m_totalMeshlets, 0u))
     , m_opaqueMeshletCount(std::exchange(other.m_opaqueMeshletCount, 0u))
@@ -71,6 +73,8 @@ MeshletModel::MeshletModel(MeshletModel&& other) noexcept
     , m_totalTriangles(std::exchange(other.m_totalTriangles, 0u))
     , m_opaqueTriangleCount(std::exchange(other.m_opaqueTriangleCount, 0u))
     , m_maskTriangleCount(std::exchange(other.m_maskTriangleCount, 0u))
+    , m_emissiveTriangleCount(std::exchange(other.m_emissiveTriangleCount, 0u))
+    , m_totalEmissiveFlux(std::exchange(other.m_totalEmissiveFlux, 0.0f))
     , m_materialCount(std::exchange(other.m_materialCount, 0u))
     , m_boundingCenter(std::exchange(other.m_boundingCenter, glm::vec3(0.0f)))
     , m_boundingRadius(std::exchange(other.m_boundingRadius, 0.0f))
@@ -89,6 +93,8 @@ MeshletModel& MeshletModel::operator=(MeshletModel&& other) noexcept {
         m_materialBuffer = std::move(other.m_materialBuffer);
         m_rtIndexBuffer = std::move(other.m_rtIndexBuffer);
         m_rtTriMaterialBuffer = std::move(other.m_rtTriMaterialBuffer);
+        m_emissiveTriangleBuffer = std::move(other.m_emissiveTriangleBuffer);
+        m_emissiveCdfBuffer = std::move(other.m_emissiveCdfBuffer);
         m_textures = std::move(other.m_textures);
         m_totalMeshlets = std::exchange(other.m_totalMeshlets, 0u);
         m_opaqueMeshletCount = std::exchange(other.m_opaqueMeshletCount, 0u);
@@ -97,6 +103,8 @@ MeshletModel& MeshletModel::operator=(MeshletModel&& other) noexcept {
         m_totalTriangles = std::exchange(other.m_totalTriangles, 0u);
         m_opaqueTriangleCount = std::exchange(other.m_opaqueTriangleCount, 0u);
         m_maskTriangleCount = std::exchange(other.m_maskTriangleCount, 0u);
+        m_emissiveTriangleCount = std::exchange(other.m_emissiveTriangleCount, 0u);
+        m_totalEmissiveFlux = std::exchange(other.m_totalEmissiveFlux, 0.0f);
         m_materialCount = std::exchange(other.m_materialCount, 0u);
         m_boundingCenter = std::exchange(other.m_boundingCenter, glm::vec3(0.0f));
         m_boundingRadius = std::exchange(other.m_boundingRadius, 0.0f);
@@ -107,6 +115,8 @@ MeshletModel& MeshletModel::operator=(MeshletModel&& other) noexcept {
 
 void MeshletModel::Destroy() noexcept {
     m_textures.clear();
+    m_emissiveCdfBuffer.reset();
+    m_emissiveTriangleBuffer.reset();
     m_rtTriMaterialBuffer.reset();
     m_rtIndexBuffer.reset();
     m_materialBuffer.reset();
@@ -123,6 +133,8 @@ void MeshletModel::Destroy() noexcept {
     m_totalTriangles = 0;
     m_opaqueTriangleCount = 0;
     m_maskTriangleCount = 0;
+    m_emissiveTriangleCount = 0;
+    m_totalEmissiveFlux = 0.0f;
     m_materialCount = 0;
     m_boundingCenter = glm::vec3(0.0f);
     m_boundingRadius = 0.0f;
@@ -189,7 +201,10 @@ MeshletModel::CreateFromBakedScene(
         baked.rtIndices,
         baked.rtTriMaterials,
         baked.opaqueTriangleCount,
-        baked.maskTriangleCount
+        baked.maskTriangleCount,
+        baked.emissiveTriangles,
+        baked.emissiveCdf,
+        baked.totalEmissiveFlux
     );
     if (!receiptRes.has_value()) {
         if (imgReceipt.timelineValue > 0) {
@@ -289,7 +304,10 @@ MeshletModel::UploadGpuBuffers(
     std::span<const uint32_t> rtIndices,
     std::span<const uint32_t> rtTriMaterials,
     uint32_t opaqueTriangleCount,
-    uint32_t maskTriangleCount
+    uint32_t maskTriangleCount,
+    std::span<const GpuEmissiveTriangle> emissiveTriangles,
+    std::span<const float> emissiveCdf,
+    float totalEmissiveFlux
 ) noexcept {
     VPX_PROFILE_ZONE_COLOR("MeshletModel::UploadGpuBuffers", ::vpx::profile_color::k_GpuMesh);
 
@@ -376,7 +394,7 @@ MeshletModel::UploadGpuBuffers(
     } else return std::unexpected(res.error());
 
     std::vector<rhi::BufferUploadDesc> uploads;
-    uploads.reserve(9);
+    uploads.reserve(11);
     uploads.push_back({ m_vertexPositionBuffer->GetHandle(),   std::as_bytes(std::span(data.positions)),        0 });
     uploads.push_back({ m_vertexAttributeBuffer->GetHandle(),  std::as_bytes(std::span(data.attributes)),       0 });
     uploads.push_back({ m_meshletBuffer->GetHandle(),          std::as_bytes(std::span(data.meshlets)),         0 });
@@ -398,6 +416,32 @@ MeshletModel::UploadGpuBuffers(
 
         uploads.push_back({ m_rtIndexBuffer->GetHandle(),       std::as_bytes(rtIndices),      0 });
         uploads.push_back({ m_rtTriMaterialBuffer->GetHandle(), std::as_bytes(rtTriMaterials), 0 });
+    }
+
+    std::vector<GpuEmissiveTriangle> localEmissiveTris;
+    std::vector<float> localEmissiveCdf;
+    if (buildRt) {
+        if (emissiveTriangles.empty() && !materials.empty()) {
+            BuildEmissiveTriangles(data, materials, localEmissiveTris, localEmissiveCdf, totalEmissiveFlux);
+            emissiveTriangles = localEmissiveTris;
+            emissiveCdf = localEmissiveCdf;
+        }
+        if (!emissiveTriangles.empty() && emissiveCdf.size() == emissiveTriangles.size() && totalEmissiveFlux > 0.0f) {
+            if (auto res = CreateDeviceStorageBuffer(
+                    context, emissiveTriangles.size_bytes(), "Meshlet_EmissiveTriangleBuffer"); res) {
+                m_emissiveTriangleBuffer = std::move(*res);
+            } else return std::unexpected(res.error());
+
+            if (auto res = CreateDeviceStorageBuffer(
+                    context, emissiveCdf.size_bytes(), "Meshlet_EmissiveCdfBuffer"); res) {
+                m_emissiveCdfBuffer = std::move(*res);
+            } else return std::unexpected(res.error());
+
+            m_emissiveTriangleCount = static_cast<uint32_t>(emissiveTriangles.size());
+            m_totalEmissiveFlux = totalEmissiveFlux;
+            uploads.push_back({ m_emissiveTriangleBuffer->GetHandle(), std::as_bytes(emissiveTriangles), 0 });
+            uploads.push_back({ m_emissiveCdfBuffer->GetHandle(),      std::as_bytes(emissiveCdf),       0 });
+        }
     }
 
     auto transferRes = transferManager.UploadBuffers(uploads);

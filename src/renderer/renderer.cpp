@@ -42,6 +42,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_visibilityPass(std::move(other.m_visibilityPass))
     , m_hizPass(std::move(other.m_hizPass))
     , m_shadowRayPass(std::move(other.m_shadowRayPass))
+    , m_restirDiPass(std::move(other.m_restirDiPass))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
@@ -62,6 +63,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_terminatorFixStrength(other.m_terminatorFixStrength)
     , m_enableRtShadows(other.m_enableRtShadows)
     , m_enableTerminatorFix(other.m_enableTerminatorFix)
+    , m_enableRestirDi(other.m_enableRestirDi)
     , m_clearColor(other.m_clearColor)
     , m_resized(std::exchange(other.m_resized, false))
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -87,6 +89,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_visibilityPass = std::move(other.m_visibilityPass);
         m_hizPass = std::move(other.m_hizPass);
         m_shadowRayPass = std::move(other.m_shadowRayPass);
+        m_restirDiPass = std::move(other.m_restirDiPass);
         m_resolvePass = std::move(other.m_resolvePass);
         m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
@@ -107,6 +110,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_terminatorFixStrength = other.m_terminatorFixStrength;
         m_enableRtShadows = other.m_enableRtShadows;
         m_enableTerminatorFix = other.m_enableTerminatorFix;
+        m_enableRestirDi = other.m_enableRestirDi;
         m_clearColor = other.m_clearColor;
         m_resized = std::exchange(other.m_resized, false);
         m_lastFrameTime = other.m_lastFrameTime;
@@ -144,6 +148,7 @@ void Renderer::Shutdown() noexcept {
     if (m_modelStreamer) {
         m_modelStreamer->ClearGpuResources();
     }
+    m_restirDiPass.reset();
     m_hdriEnv = {};
     m_dfgLut.image.reset();
     m_dfgLut.handle = {};
@@ -346,6 +351,21 @@ std::expected<void, RendererError> Renderer::InitPasses() noexcept {
             return std::unexpected(RendererError::PipelineCreationFailed);
         }
         m_shadowRayPass = std::move(shadowPassRes.value());
+
+        const VkExtent2D swapExtent = m_swapchain->GetExtent();
+        auto restirPassRes = RestirDiPass::Create(*m_context, *m_bindlessHeap, {
+            .shaderDir = shaderDir,
+            .bindlessSetLayout = m_bindlessHeap->GetLayout(),
+            .width = swapExtent.width,
+            .height = swapExtent.height,
+            .debugName = "MainRestirDiPass"
+        });
+        if (!restirPassRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create RestirDiPass: {}",
+                          RestirDiErrorToString(restirPassRes.error()));
+            return std::unexpected(RendererError::PipelineCreationFailed);
+        }
+        m_restirDiPass = std::move(restirPassRes.value());
     }
 
     auto resolvePassRes = ResolvePass::Create(*m_context, {
@@ -477,6 +497,9 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
     if (m_modelStreamer->PollCompletedSwap(m_frameManager->GetCurrentTimelineValue(), m_model)) {
         m_camera.LookAt(m_model->GetInitialCameraPosition(), m_model->GetBoundingCenter());
         m_hizHistory.ResetForNewScene();
+        if (m_restirDiPass) {
+            m_restirDiPass->InvalidateHistory();
+        }
         if (m_asManager) {
             m_asManager->RequestBlasBuild();
         }
@@ -543,6 +566,13 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
             rtFlags |= k_RtFlagDebugMaskHeatmap;
         }
     }
+    const bool hasHdriLights = (m_hdriEnv.satRectsBuffer != nullptr && m_hdriEnv.cubemapHandle.IsValid());
+    if (m_restirDiPass && m_enableRestirDi) {
+        rtFlags |= k_RtFlagEnableRestirDi;
+        if (hasHdriLights) {
+            rtFlags |= k_RtFlagEnableHdriLights;
+        }
+    }
     const GpuFrameUniforms frameUniforms = m_hizHistory.BuildFrameUniforms(FrameUniformsBuildInfo{
         .camera = &m_camera,
         .model = m_model.get(),
@@ -554,6 +584,8 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         .sunAngularRadiusRad = glm::radians(m_sunDiskAngleDeg),
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .envCubemapIdx = m_hdriEnv.GetEncodedCubemapIndex(),
+        .hdriSatRectsAddr = m_hdriEnv.satRectsBuffer ? m_hdriEnv.satRectsBuffer->GetDeviceAddress() : 0u,
+        .hdriSplitTreeAddr = m_hdriEnv.splitTreeBuffer ? m_hdriEnv.splitTreeBuffer->GetDeviceAddress() : 0u,
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
@@ -651,6 +683,9 @@ bool Renderer::LoadHdriEnvironment(const std::filesystem::path& hdriPath) noexce
         }
     }
     m_hdriEnv = std::move(envRes.value());
+    if (m_restirDiPass) {
+        m_restirDiPass->InvalidateHistory();
+    }
     return true;
 }
 
@@ -716,7 +751,8 @@ RendererSettings Renderer::GetSettings() const noexcept {
         .enableHiZ = m_hizHistory.IsHiZEnabled(),
         .enableTwoPhase = m_hizHistory.IsTwoPhaseEnabled(),
         .enableRtShadows = m_enableRtShadows,
-        .enableTerminatorFix = m_enableTerminatorFix
+        .enableTerminatorFix = m_enableTerminatorFix,
+        .enableRestirDi = m_enableRestirDi
     };
     if (m_culler) {
         const auto& cullerSettings = m_culler->GetSettings();
@@ -736,6 +772,10 @@ void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
     m_terminatorFixStrength = std::clamp(settings.terminatorFixStrength, 0.0f, 1.0f);
     m_enableRtShadows = settings.enableRtShadows;
     m_enableTerminatorFix = settings.enableTerminatorFix;
+    if (m_enableRestirDi != settings.enableRestirDi && m_restirDiPass) {
+        m_restirDiPass->InvalidateHistory();
+    }
+    m_enableRestirDi = settings.enableRestirDi;
 
     m_hizHistory.SetHiZEnabled(settings.enableHiZ);
     m_hizHistory.SetTwoPhaseEnabled(settings.enableTwoPhase);
@@ -755,6 +795,9 @@ void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
 
     if (settings.requestCameraReset) {
         m_camera.LookAt(glm::vec3(0.0f, 1.5f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f));
+        if (m_restirDiPass) {
+            m_restirDiPass->InvalidateHistory();
+        }
         m_hizHistory.InvalidateHistory();
     }
 }
@@ -864,6 +907,26 @@ void Renderer::RecordRenderPasses(
         });
     }
 
+    // 1e. Emissive + HDRI Many-Light ReSTIR DI (zero-cost skip when scene has no emissive tris and no HDRI)
+    const bool hasRestirLights = (m_model && m_model->GetEmissiveTriangleCount() > 0u) ||
+                                 (m_hdriEnv.satRectsBuffer != nullptr && m_hdriEnv.cubemapHandle.IsValid());
+    const bool ranRestirDi = m_enableRestirDi &&
+                             hasRestirLights &&
+                             (m_restirDiPass != nullptr) &&
+                             (m_asManager != nullptr && m_asManager->HasValidTlas());
+    if (ranRestirDi) {
+        m_restirDiPass->Execute(cmd, RestirDiExecuteParams{
+            .visibilityBuffer = m_targets->GetVisibilityBuffer(),
+            .tlas = m_asManager->GetTlasHandle(),
+            .bindlessDescriptorSet = bindlessSet,
+            .frameUniformsAddress = frameUniformsAddr,
+            .screenExtent = extent,
+            .frameCounter = m_frameCounter,
+            .visBufferAlreadyShaderRead = ranShadowPass,
+            .gpuProfileCtx = m_tracyGpuCtx
+        });
+    }
+
     // 2. Resolve Pass (exposes hizTexIdx only when HiZPyramid is in SHADER_READ_ONLY_OPTIMAL)
     const bool hizReadyForPreview = (hizPyramid != nullptr) && (m_hizHistory.IsHistoryValid() || hizDecision.buildEndOfFrameHiZ);
     m_resolvePass->Execute(cmd, ResolvePassParams{
@@ -876,7 +939,9 @@ void Renderer::RecordRenderPasses(
         .hizMipPreview = m_hizMipPreview,
         .hizExtent = hizReadyForPreview ? hizPyramid->GetExtent() : VkExtent2D{ 0, 0 },
         .shadowMaskTexIdx = ranShadowPass ? m_targets->GetShadowMaskTexIdx() : 0u,
-        .visBufferAlreadyShaderRead = ranShadowPass,
+        .restirDiTexIdx = ranRestirDi ? m_restirDiPass->GetDirectRadianceTexIdx() : 0u,
+        .restirDupTexIdx = ranRestirDi ? m_restirDiPass->GetDuplicationMapTexIdx() : 0u,
+        .visBufferAlreadyShaderRead = ranShadowPass || ranRestirDi,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
@@ -929,6 +994,13 @@ void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
         } else if (auto* hiz = m_targets->GetHiZPyramid();
                    hiz && m_hizMipPreview >= static_cast<int32_t>(hiz->GetMipCount())) {
             m_hizMipPreview = static_cast<int32_t>(hiz->GetMipCount()) - 1;
+        }
+    }
+
+    if (m_restirDiPass) {
+        if (auto res = m_restirDiPass->Resize(newExtent.width, newExtent.height); !res) {
+            VPX_LOG_ERROR(Render, "RestirDiPass::Resize failed: {}", RestirDiErrorToString(res.error()));
+            targetsResized = false;
         }
     }
 

@@ -144,6 +144,7 @@ add_library(vpx_renderer STATIC
     renderer/targets/shadow_mask_buffer.cpp
     renderer/passes/resolve_pass.cpp
     renderer/passes/shadow_ray_pass.cpp
+    renderer/passes/restir_di_pass.cpp
     renderer/passes/dfg_lut_generator.cpp
     renderer/passes/hdri_cubemap_generator.cpp
     renderer/passes/visibility_pass.cpp

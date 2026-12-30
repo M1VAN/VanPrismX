@@ -32,6 +32,8 @@ struct FrameUniformsBuildInfo {
     float sunAngularRadiusRad = 0.0f;
     uint32_t dfgLutTexIdx = 0u;
     uint32_t envCubemapIdx = 0u;
+    uint64_t hdriSatRectsAddr = 0u;
+    uint64_t hdriSplitTreeAddr = 0u;
     uint32_t debugMode = 0u;
     uint32_t toneMapMode = 0u;
     float exposureEV = 0.0f;
@@ -57,6 +59,7 @@ public:
 
     void ResetForNewScene() noexcept {
         m_historyValid = false;
+        m_hasPrevCamera = false;
         m_hasValidCullData = false;
         m_frozenHadPhase2 = false;
     }
@@ -80,6 +83,7 @@ private:
     glm::mat4 m_prevViewProj{ 1.0f };
     glm::vec4 m_prevProjParams{ 0.0f };
     bool m_historyValid = false;
+    bool m_hasPrevCamera = false;
     bool m_enableHiZ = true;
     bool m_enableTwoPhase = true;
     bool m_hasValidCullData = false;

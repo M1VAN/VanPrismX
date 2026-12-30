@@ -8,7 +8,7 @@ from typing import Any
 
 EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
     "GpuFrameUniforms": (
-        768,
+        832,
         {
             "viewProj": 0,
             "invViewProj": 64,
@@ -53,6 +53,14 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "rtFlags": 756,
             "sunAngularRadiusRad": 760,
             "frameIndex": 764,
+            "emissiveTrianglesAddr": 768,
+            "emissiveCdfAddr": 776,
+            "hdriSatRectsAddr": 784,
+            "hdriSplitTreeAddr": 792,
+            "emissiveTriangleCount": 800,
+            "restirReuseTexIdx": 804,
+            "totalEmissiveFlux": 816,
+            "_pad3": 820,
         },
     ),
     "GpuCullCounters": (
@@ -127,6 +135,43 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
         {
             "splitCoord": 0,
             "axis": 4,
+        },
+    ),
+    "GpuEmissiveTriangle": (
+        64,
+        {
+            "p0": 0,
+            "area": 12,
+            "p1": 16,
+            "materialIdx": 28,
+            "p2": 32,
+            "flux": 44,
+            "radiance": 48,
+            "_pad": 60,
+        },
+    ),
+    "GpuPresampledLight": (
+        32,
+        {
+            "positionOrDir": 0,
+            "invPdf": 12,
+            "radiance": 16,
+            "lightIndex": 28,
+        },
+    ),
+    "GpuDiReservoir": (
+        64,
+        {
+            "targetPosOrDir": 0,
+            "lightIndex": 12,
+            "radiance": 16,
+            "weightSum": 28,
+            "rgbVectorWeight": 32,
+            "W": 44,
+            "M": 48,
+            "randomSeed": 52,
+            "octLightNormal": 56,
+            "targetPdf": 60,
         },
     ),
 }

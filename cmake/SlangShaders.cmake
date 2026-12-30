@@ -28,6 +28,7 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/z_sampling.slang"
     "${SHADER_SRC_DIR}/common/rt_shadow.slang"
     "${SHADER_SRC_DIR}/common/hdri_sampling.slang"
+    "${SHADER_SRC_DIR}/common/restir_di.slang"
 )
 
 if(NOT VPX_SANITIZER STREQUAL "OFF")
@@ -89,6 +90,10 @@ vpx_add_slang_shader("post/tonemap.frag.slang"                   fragment "tonem
 vpx_add_slang_shader("hiz/hiz_mip0.comp.slang"                   compute  "hiz_mip0.comp.spv")
 vpx_add_slang_shader("hiz/hiz_downsample.comp.slang"             compute  "hiz_downsample.comp.spv")
 vpx_add_slang_shader("rt/shadow_ray.comp.slang"                  compute  "shadow_ray.comp.spv" "spvRayQueryKHR")
+vpx_add_slang_shader("rt/restir_di_presample.comp.slang"         compute  "restir_di_presample.comp.spv")
+vpx_add_slang_shader("rt/restir_di_initial.comp.slang"           compute  "restir_di_initial.comp.spv" "spvRayQueryKHR")
+vpx_add_slang_shader("rt/restir_di_duplication.comp.slang"       compute  "restir_di_duplication.comp.spv")
+vpx_add_slang_shader("rt/restir_di_reuse.comp.slang"             compute  "restir_di_reuse.comp.spv" "spvRayQueryKHR")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -106,6 +111,10 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/hiz_mip0.comp.spv"
         "${SHADER_BIN_DIR}/hiz_downsample.comp.spv"
         "${SHADER_BIN_DIR}/shadow_ray.comp.spv"
+        "${SHADER_BIN_DIR}/restir_di_presample.comp.spv"
+        "${SHADER_BIN_DIR}/restir_di_initial.comp.spv"
+        "${SHADER_BIN_DIR}/restir_di_duplication.comp.spv"
+        "${SHADER_BIN_DIR}/restir_di_reuse.comp.spv"
 )
 
 if(VPX_BUILD_TESTS)

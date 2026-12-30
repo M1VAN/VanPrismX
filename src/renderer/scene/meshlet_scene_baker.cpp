@@ -564,12 +564,20 @@ MeshletSceneBaker::BakeFromFile(
         scene.maskTriangleCount
     );
 
+    BuildEmissiveTriangles(
+        scene.meshletData,
+        scene.materials,
+        scene.emissiveTriangles,
+        scene.emissiveCdf,
+        scene.totalEmissiveFlux
+    );
+
     scene.boundingCenter = (globalMin + globalMax) * 0.5f;
     scene.boundingRadius = std::max(glm::length(globalMax - scene.boundingCenter), 0.5f);
 
-    VPX_LOG_INFO(Render, "Baked '{}': {} primitives -> {} meshlets ({} opaque, {} mask), {} vertices, {} materials, {} textures",
+    VPX_LOG_INFO(Render, "Baked '{}': {} primitives -> {} meshlets ({} opaque, {} mask), {} vertices, {} materials, {} textures, {} emissive tris",
                  scene.debugName, primCount, totalMeshlets, opaqueMeshlets, maskMeshlets,
-                 totalVertices, scene.materials.size(), scene.textures.size());
+                 totalVertices, scene.materials.size(), scene.textures.size(), scene.emissiveTriangles.size());
     return scene;
 }
 
@@ -619,6 +627,87 @@ void BuildRtGeometryIndices(
             ++triCursor;
         }
     }
+}
+
+void BuildEmissiveTriangles(
+    const MeshletData& meshletData,
+    std::span<const GpuMaterial> materials,
+    std::vector<GpuEmissiveTriangle>& outTriangles,
+    std::vector<float>& outCdf,
+    float& outTotalFlux
+) noexcept {
+    outTriangles.clear();
+    outCdf.clear();
+    outTotalFlux = 0.0f;
+    if (materials.empty()) {
+        return;
+    }
+
+    constexpr double k_Pi = 3.14159265358979323846;
+    double cumulativeFlux = 0.0;
+    std::vector<double> rawCdf;
+
+    for (const Meshlet& m : meshletData.meshlets) {
+        const uint32_t matIdx = m.GetMaterialIndex();
+        if (matIdx >= materials.size()) {
+            continue;
+        }
+        const glm::vec3 emissive = materials[matIdx].emissiveFactor;
+        const double lum = 0.2126 * static_cast<double>(emissive.r) +
+                           0.7152 * static_cast<double>(emissive.g) +
+                           0.0722 * static_cast<double>(emissive.b);
+        if (lum <= 1e-6) {
+            continue;
+        }
+
+        const uint32_t triCount = m.GetTriangleCount();
+        for (uint32_t t = 0; t < triCount; ++t) {
+            const uint32_t microBase = m.triangleOffset + t * 3u;
+            const uint32_t g0 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 0u]];
+            const uint32_t g1 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 1u]];
+            const uint32_t g2 = meshletData.meshletVertices[m.vertexOffset + meshletData.meshletTriangles[microBase + 2u]];
+
+            const auto& v0 = meshletData.positions[g0].position;
+            const auto& v1 = meshletData.positions[g1].position;
+            const auto& v2 = meshletData.positions[g2].position;
+            const glm::vec3 p0(v0[0], v0[1], v0[2]);
+            const glm::vec3 p1(v1[0], v1[1], v1[2]);
+            const glm::vec3 p2(v2[0], v2[1], v2[2]);
+
+            const float area = 0.5f * glm::length(glm::cross(p1 - p0, p2 - p0));
+            if (area <= 1e-8f) {
+                continue;
+            }
+
+            const double flux = static_cast<double>(area) * k_Pi * lum;
+            cumulativeFlux += flux;
+
+            outTriangles.push_back(GpuEmissiveTriangle{
+                .p0 = p0,
+                .area = area,
+                .p1 = p1,
+                .materialIdx = matIdx,
+                .p2 = p2,
+                .flux = static_cast<float>(flux),
+                .radiance = emissive,
+                ._pad = 0u
+            });
+            rawCdf.push_back(cumulativeFlux);
+        }
+    }
+
+    if (outTriangles.empty() || cumulativeFlux <= 0.0) {
+        outTriangles.clear();
+        return;
+    }
+
+    outTotalFlux = static_cast<float>(cumulativeFlux);
+    outCdf.resize(rawCdf.size());
+    const double invTotal = 1.0 / cumulativeFlux;
+    for (size_t i = 0; i < rawCdf.size(); ++i) {
+        outCdf[i] = static_cast<float>(rawCdf[i] * invTotal);
+    }
+    outCdf.back() = 1.0f;
 }
 
 } // namespace vpx::renderer

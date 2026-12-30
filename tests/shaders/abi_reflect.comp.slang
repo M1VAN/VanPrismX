@@ -10,6 +10,9 @@ ConstantBuffer<GpuCullCounters> g_cullCounters;
 ConstantBuffer<GpuCullingOutputs> g_cullOutputs;
 ConstantBuffer<MeshletPushConstants> g_meshletPush;
 ConstantBuffer<HdriSplitNode> g_hdriSplitNode;
+ConstantBuffer<GpuEmissiveTriangle> g_emissiveTri;
+ConstantBuffer<GpuPresampledLight> g_presampledLight;
+ConstantBuffer<GpuDiReservoir> g_diReservoir;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -21,4 +24,7 @@ void main() {
     let _co = g_cullOutputs.phase2Rescued;
     let _mp = g_meshletPush.counterSlot;
     let _hs = g_hdriSplitNode.axis;
+    let _et = g_emissiveTri.flux;
+    let _pl = g_presampledLight.lightIndex;
+    let _dr = g_diReservoir.targetPdf;
 }

@@ -2,6 +2,7 @@
 
 #include "assets/textures/texture_loader.h"
 #include "renderer/scene/gpu_material.h"
+#include "renderer/scene/gpu_restir_types.h"
 #include "renderer/scene/meshlet.h"
 
 #include <glm/glm.hpp>
@@ -56,6 +57,9 @@ struct BakedMeshletScene {
     uint32_t maskMeshletCount = 0;
     uint32_t opaqueTriangleCount = 0;
     uint32_t maskTriangleCount = 0;
+    std::vector<GpuEmissiveTriangle> emissiveTriangles;
+    std::vector<float> emissiveCdf;        // Normalized cumulative flux CDF [0..1] for O(log N) binary search
+    float totalEmissiveFlux = 0.0f;
     std::vector<GpuMaterial> materials;
     std::vector<BakedTexture> textures;
     std::vector<MaterialTextureRef> textureRefs;
@@ -72,6 +76,15 @@ void BuildRtGeometryIndices(
     std::vector<uint32_t>& outRtTriMaterials,
     uint32_t& outOpaqueTris,
     uint32_t& outMaskTris
+) noexcept;
+
+// Shared helper to extract emissive triangles and build a normalized flux CDF for ReSTIR DI presampling.
+void BuildEmissiveTriangles(
+    const MeshletData& meshletData,
+    std::span<const GpuMaterial> materials,
+    std::vector<GpuEmissiveTriangle>& outTriangles,
+    std::vector<float>& outCdf,
+    float& outTotalFlux
 ) noexcept;
 
 // Pure CPU, thread-safe glTF -> meshlet scene baker (no Vulkan/GPU dependencies).
