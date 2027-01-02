@@ -7,6 +7,7 @@
 #include "renderer/passes/hiz_pass.h"
 #include "renderer/passes/resolve_pass.h"
 #include "renderer/passes/restir_di_pass.h"
+#include "renderer/passes/rtgi_pass.h"
 #include "renderer/passes/shadow_ray_pass.h"
 #include "renderer/passes/tonemap_pass.h"
 #include "renderer/passes/ui_pass.h"
@@ -168,6 +169,8 @@ private:
     std::unique_ptr<HiZPass> m_hizPass;
     std::unique_ptr<ShadowRayPass> m_shadowRayPass;
     std::unique_ptr<RestirDiPass> m_restirDiPass;
+    std::unique_ptr<RtgiPass> m_rtgiPass;
+    std::unique_ptr<rhi::Image> m_accumHdrImage;
     std::unique_ptr<ResolvePass> m_resolvePass;
     std::unique_ptr<ToneMapPass> m_toneMapPass;
     std::unique_ptr<UiPass> m_uiPass;
@@ -186,11 +189,17 @@ private:
     float m_exposureEV = 0.0f;
     int32_t m_hizMipPreview = -1;
     uint32_t m_frameCounter = 0;
+    float m_sunIntensity = 3.0f;
     float m_sunDiskAngleDeg = 0.0f;
     float m_terminatorFixStrength = 0.5f;
     bool m_enableRtShadows = true;
     bool m_enableTerminatorFix = true;
     bool m_enableRestirDi = true;
+    bool m_enableRtgi = true;
+    bool m_enableHashGrid = true;
+    bool m_enableProgressiveAccum = false;
+    uint32_t m_accumFrameCount = 0u;
+    glm::mat4 m_lastAccumViewProj{ 0.0f };
 
     VkClearValue m_clearColor{ .color = { { 0.1f, 0.1f, 0.15f, 1.0f } } };
     bool m_resized = false;

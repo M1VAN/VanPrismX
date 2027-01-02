@@ -71,7 +71,7 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .invViewProj = glm::inverse(mvp),
         .modelMatrix = modelMatrix,
         .cameraPosAndExposure = glm::vec4(info.camera->GetPosition(), info.exposureEV),
-        .sunDirAndIntensity = glm::vec4(glm::normalize(glm::vec3(0.577f, 0.707f, 0.408f)), 3.0f),
+        .sunDirAndIntensity = glm::vec4(glm::normalize(glm::vec3(0.577f, 0.707f, 0.408f)), info.sunIntensity),
         .sunColorAndSkyFallback = glm::vec4(1.0f, 0.96f, 0.90f, 1.0f),
         .vertexPositionsAddr = info.model->GetVertexPositionBufferAddress(),
         .vertexAttributesAddr = info.model->GetVertexAttributeBufferAddress(),
@@ -112,7 +112,10 @@ GpuFrameUniforms HiZHistoryState::BuildFrameUniforms(
         .hdriSplitTreeAddr = info.hdriSplitTreeAddr,
         .emissiveTriangleCount = info.model->GetEmissiveTriangleCount(),
         .restirReuseTexIdx = { 0u, 0u, 0u },
-        .totalEmissiveFlux = info.model->GetTotalEmissiveFlux()
+        .totalEmissiveFlux = info.model->GetTotalEmissiveFlux(),
+        .hashGridMinCellSize = info.hashGridMinCellSize,
+        .hashGridAccumAddr = info.hashGridAccumAddr,
+        .hashGridResolvedAddr = info.hashGridResolvedAddr
     };
 }
 

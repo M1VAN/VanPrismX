@@ -4,6 +4,7 @@
 #include "renderer/passes/shadow_ray_pass.h"
 #include "renderer/passes/visibility_pass.h"
 #include "renderer/scene/frame_uniforms.h"
+#include "renderer/scene/gpu_hash_grid.h"
 #include "renderer/scene/gpu_material.h"
 #include "renderer/scene/gpu_restir_types.h"
 #include "renderer/scene/meshlet.h"
@@ -67,7 +68,7 @@ static_assert(offsetof(vpx::renderer::GpuMaterial, ior) == 88u);
 static_assert(offsetof(vpx::renderer::GpuMaterial, flags) == 92u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuFrameUniforms>);
-static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 832u);
+static_assert(sizeof(vpx::renderer::GpuFrameUniforms) == 848u);
 static_assert(alignof(vpx::renderer::GpuFrameUniforms) == 16u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, viewProj) == 0u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, invViewProj) == 64u);
@@ -104,6 +105,14 @@ static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hdriSplitTreeAddr) == 79
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, emissiveTriangleCount) == 800u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, restirReuseTexIdx) == 804u);
 static_assert(offsetof(vpx::renderer::GpuFrameUniforms, totalEmissiveFlux) == 816u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hashGridMinCellSize) == 820u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hashGridAccumAddr) == 824u);
+static_assert(offsetof(vpx::renderer::GpuFrameUniforms, hashGridResolvedAddr) == 832u);
+
+static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuHashGridAccumCell>);
+static_assert(sizeof(vpx::renderer::GpuHashGridAccumCell) == 32u);
+static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuHashGridResolvedCell>);
+static_assert(sizeof(vpx::renderer::GpuHashGridResolvedCell) == 32u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::GpuEmissiveTriangle>);
 static_assert(sizeof(vpx::renderer::GpuEmissiveTriangle) == 64u);
@@ -161,7 +170,7 @@ static_assert(offsetof(vpx::renderer::MeshletPushConstants, isPhase2) == 24u);
 static_assert(offsetof(vpx::renderer::MeshletPushConstants, _pad) == 28u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::ResolvePushConstants>);
-static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 48u);
+static_assert(sizeof(vpx::renderer::ResolvePushConstants) == 64u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, frameUniformsAddr) == 0u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, screenExtent) == 8u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizTexIdx) == 16u);
@@ -170,6 +179,10 @@ static_assert(offsetof(vpx::renderer::ResolvePushConstants, hizExtent) == 24u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, shadowMaskTexIdx) == 32u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, restirDiTexIdx) == 36u);
 static_assert(offsetof(vpx::renderer::ResolvePushConstants, restirDupTexIdx) == 40u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, diffuseGiTexIdx) == 44u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, specularGiTexIdx) == 48u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, guideNormalDepthTexIdx) == 52u);
+static_assert(offsetof(vpx::renderer::ResolvePushConstants, accumFrameCount) == 56u);
 
 static_assert(std::is_trivially_copyable_v<vpx::renderer::HiZPassPushConstants>);
 static_assert(sizeof(vpx::renderer::HiZPassPushConstants) == 16u);
@@ -184,11 +197,13 @@ static_assert(offsetof(vpx::renderer::HiZPassPushConstants, srcExtent) == 0u);
 static_assert(offsetof(vpx::renderer::HiZPassPushConstants, dstExtent) == 8u);
 
 TEST(AbiLayoutTest, GpuStructsMatchScalarLayout) {
-    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 832u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuFrameUniforms), 848u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuMaterial), 96u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuEmissiveTriangle), 64u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuPresampledLight), 32u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuDiReservoir), 64u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuHashGridAccumCell), 32u);
+    EXPECT_EQ(sizeof(vpx::renderer::GpuHashGridResolvedCell), 32u);
     EXPECT_EQ(sizeof(vpx::renderer::Meshlet), 16u);
     EXPECT_EQ(sizeof(vpx::renderer::MeshletBounds), 32u);
     EXPECT_EQ(sizeof(vpx::renderer::GpuCullCounters), 32u);

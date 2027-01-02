@@ -74,6 +74,8 @@ struct RenderDiagnosticsInfo {
 struct RtDiagnosticsInfo {
     uint64_t blasUncompactedBytes = 0;
     uint64_t blasCompactedBytes = 0;
+    uint32_t accumSampleCount = 0;
+    float sunIntensity = 3.0f;
     float sunDiskAngleDeg = 0.0f;
     float terminatorFixStrength = 0.5f;
     bool rtSupported = false;
@@ -81,6 +83,9 @@ struct RtDiagnosticsInfo {
     bool enableRtShadows = true;
     bool enableTerminatorFix = true;
     bool enableRestirDi = true;
+    bool enableRtgi = true;
+    bool enableHashGrid = true;
+    bool enableProgressiveAccum = false;
 };
 
 class ImGuiLayer final {

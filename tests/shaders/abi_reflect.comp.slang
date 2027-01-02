@@ -13,6 +13,8 @@ ConstantBuffer<HdriSplitNode> g_hdriSplitNode;
 ConstantBuffer<GpuEmissiveTriangle> g_emissiveTri;
 ConstantBuffer<GpuPresampledLight> g_presampledLight;
 ConstantBuffer<GpuDiReservoir> g_diReservoir;
+ConstantBuffer<GpuHashGridAccumCell> g_hashAccum;
+ConstantBuffer<GpuHashGridResolvedCell> g_hashResolved;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -27,4 +29,6 @@ void main() {
     let _et = g_emissiveTri.flux;
     let _pl = g_presampledLight.lightIndex;
     let _dr = g_diReservoir.targetPdf;
+    let _ha = g_hashAccum.sampleCount;
+    let _hr = g_hashResolved.lastUsedFrame;
 }

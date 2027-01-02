@@ -29,11 +29,15 @@ struct FrameUniformsBuildInfo {
     uint32_t frameIndex = 0u;
     uint32_t rtFrameCounter = 0u;
     uint32_t rtFlags = 0u;
+    float sunIntensity = 3.0f;
     float sunAngularRadiusRad = 0.0f;
     uint32_t dfgLutTexIdx = 0u;
     uint32_t envCubemapIdx = 0u;
     uint64_t hdriSatRectsAddr = 0u;
     uint64_t hdriSplitTreeAddr = 0u;
+    uint64_t hashGridAccumAddr = 0u;
+    uint64_t hashGridResolvedAddr = 0u;
+    float hashGridMinCellSize = 0.05f;
     uint32_t debugMode = 0u;
     uint32_t toneMapMode = 0u;
     float exposureEV = 0.0f;

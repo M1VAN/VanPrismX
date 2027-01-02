@@ -62,7 +62,7 @@ public struct GpuMaterial {
     public uint flags;
 };
 
-// 832-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h, 1024 B ring slot stride)
+// 848-byte per-frame uniform block (matches src/renderer/scene/frame_uniforms.h, 1024 B ring slot stride)
 public struct GpuFrameUniforms {
     public float4x4 viewProj;
     public float4x4 invViewProj;
@@ -121,11 +121,16 @@ public struct GpuFrameUniforms {
     public uint emissiveTriangleCount;
     public uint restirReuseTexIdx[3];
     public float totalEmissiveFlux;
-    public uint _pad3[3];
+    public float hashGridMinCellSize;
+    public uint64_t hashGridAccumAddr;
+    public uint64_t hashGridResolvedAddr;
+    public uint _pad3[2];
 };
 
 public static const uint k_RtFlagEnableRestirDi      = 1u << 4;
 public static const uint k_RtFlagEnableHdriLights    = 1u << 5;
+public static const uint k_RtFlagEnableRtgi          = 1u << 6;
+public static const uint k_RtFlagEnableHashGrid      = 1u << 7;
 
 public static const uint k_RestirLightNone = 0xFFFFFFFEu;
 public static const uint k_RestirLightHdri = 0xFFFFFFFFu;
@@ -162,6 +167,28 @@ public struct GpuDiReservoir {
     public uint randomSeed;
     public uint octLightNormal;
     public float targetPdf;
+};
+
+// 32-byte world-space Spatial Hash Grid accumulation cell (matches src/renderer/scene/gpu_hash_grid.h)
+public struct GpuHashGridAccumCell {
+    public uint keyLo;
+    public uint keyHi;
+    public uint accumR;
+    public uint accumG;
+    public uint accumB;
+    public uint sampleCount;
+    public uint lastUsedFrame;
+    public uint _pad;
+};
+
+// 32-byte world-space Spatial Hash Grid resolved EMA cell (matches src/renderer/scene/gpu_hash_grid.h)
+public struct GpuHashGridResolvedCell {
+    public uint keyLo;
+    public uint keyHi;
+    public float3 radiance;
+    public uint sampleCount;
+    public uint lastUsedFrame;
+    public uint _pad;
 };
 
 // 32-byte GPU-only atomic counters shared between Compute Culler, Finalize, and Direct Mesh Shaders

@@ -27,6 +27,7 @@ struct RendererSettings {
     uint32_t toneMapMode = 0;   // 0: Khronos PBR Neutral, 1: AgX, 2: ACES
     float exposureEV = 0.0f;
     int32_t hizMipPreview = -1;
+    float sunIntensity = 3.0f;          // 0.0 = procedural sun off (pure HDRI/emissive), default 3.0
     float sunDiskAngleDeg = 0.0f;       // 0.0 = hard shadows, ~0.265 = real sun, up to 3.0
     float terminatorFixStrength = 0.5f; // [0.0, 1.0]
 
@@ -40,6 +41,9 @@ struct RendererSettings {
     bool enableRtShadows = true;
     bool enableTerminatorFix = true;
     bool enableRestirDi = true;
+    bool enableRtgi = true;
+    bool enableHashGrid = true;
+    bool enableProgressiveAccum = false;
 };
 
 // Plain-data read-only per-frame diagnostics snapshot exposed by Renderer for UI/telemetry.
@@ -64,6 +68,7 @@ struct RendererStats {
     uint32_t hizWidth = 0;
     uint32_t hizHeight = 0;
     uint32_t hizMipCount = 0;
+    uint32_t accumSampleCount = 0;
     bool historyValid = false;
     bool rtSupported = false;
     bool blasCompacted = false;

@@ -20,6 +20,8 @@ inline constexpr uint32_t k_RtFlagEnableTerminatorFix = 1u << 2;
 inline constexpr uint32_t k_RtFlagDebugMaskHeatmap    = 1u << 3;
 inline constexpr uint32_t k_RtFlagEnableRestirDi      = 1u << 4;
 inline constexpr uint32_t k_RtFlagEnableHdriLights    = 1u << 5;
+inline constexpr uint32_t k_RtFlagEnableRtgi          = 1u << 6;
+inline constexpr uint32_t k_RtFlagEnableHashGrid      = 1u << 7;
 
 // Ring-buffered per-frame uniform block (256-byte aligned slots in Upload BDA buffer)
 struct alignas(16) GpuFrameUniforms {
@@ -85,10 +87,13 @@ struct alignas(16) GpuFrameUniforms {
     uint32_t emissiveTriangleCount = 0;                        // Offset 800
     uint32_t restirReuseTexIdx[3]{ 0u, 0u, 0u };               // Offset 804..815
     float totalEmissiveFlux = 0.0f;                            // Offset 816
-    uint32_t _pad3[3]{ 0u, 0u, 0u };                           // Offset 820..831 -> 832 bytes
+    float hashGridMinCellSize = 0.05f;                         // Offset 820
+    uint64_t hashGridAccumAddr = 0;                            // Offset 824
+    uint64_t hashGridResolvedAddr = 0;                         // Offset 832
+    uint32_t _pad3[2]{ 0u, 0u };                               // Offset 840..847 -> 848 bytes
 };
 
-static_assert(sizeof(GpuFrameUniforms) == 832, "GpuFrameUniforms must be 832 bytes");
+static_assert(sizeof(GpuFrameUniforms) == 848, "GpuFrameUniforms must be 848 bytes");
 static_assert(offsetof(GpuFrameUniforms, vertexPositionsAddr) == 352, "GpuFrameUniforms BDA offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, dfgLutTexIdx) == 424, "GpuFrameUniforms metadata offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, view) == 464, "GpuFrameUniforms view offset mismatch");
@@ -108,6 +113,9 @@ static_assert(offsetof(GpuFrameUniforms, hdriSplitTreeAddr) == 792, "GpuFrameUni
 static_assert(offsetof(GpuFrameUniforms, emissiveTriangleCount) == 800, "GpuFrameUniforms emissiveTriangleCount offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, restirReuseTexIdx) == 804, "GpuFrameUniforms restirReuseTexIdx offset mismatch");
 static_assert(offsetof(GpuFrameUniforms, totalEmissiveFlux) == 816, "GpuFrameUniforms totalEmissiveFlux offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, hashGridMinCellSize) == 820, "GpuFrameUniforms hashGridMinCellSize offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, hashGridAccumAddr) == 824, "GpuFrameUniforms hashGridAccumAddr offset mismatch");
+static_assert(offsetof(GpuFrameUniforms, hashGridResolvedAddr) == 832, "GpuFrameUniforms hashGridResolvedAddr offset mismatch");
 
 constexpr size_t k_FrameUniformsSlotStride = 1024; // 4 * 256 B alignment for ring-buffered slots
 static_assert(k_FrameUniformsSlotStride >= sizeof(GpuFrameUniforms), "Slot stride must fit GpuFrameUniforms");
