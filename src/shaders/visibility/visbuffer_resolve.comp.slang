@@ -5,6 +5,7 @@ import common.barycentrics;
 import common.pbr;
 import common.ibl;
 import common.visbuffer_debug;
+import common.spatial_hash_grid;
 
 struct ResolvePushConstants {
     uint64_t frameUniformsAddr;
@@ -15,6 +16,10 @@ struct ResolvePushConstants {
     uint shadowMaskTexIdx;
     uint restirDiTexIdx;
     uint restirDupTexIdx;
+    uint diffuseGiTexIdx;
+    uint specularGiTexIdx;
+    uint guideNormalDepthTexIdx;
+    uint accumFrameCount;
     uint _pad;
 };
 
@@ -29,7 +34,11 @@ Texture2D<uint2> visibilityTexture;
 [[vk::binding(1, 1)]]
 RWTexture2D<float4> outputHdrTexture;
 
+[[vk::binding(2, 1)]]
+RWTexture2D<float4> accumHdrTexture;
+
 struct DecodedSurface {
+    float3 worldPos;
     float3 V;
     float2 uv;
     float2 dUVdx;
@@ -103,6 +112,7 @@ DecodedSurface DecodeVisBufferSurface(
     DecodedSurface ds;
     ds.baryLambda = bary.lambda;
     float3 worldPos = Interpolate3(pos0, pos1, pos2, bary.lambda);
+    ds.worldPos = worldPos;
     ds.V = normalize(frame->cameraPosAndExposure.xyz - worldPos);
 
     ds.uv    = Interpolate2(a0.uv, a1.uv, a2.uv, bary.lambda);
@@ -197,14 +207,37 @@ float3 ShadePbrMaterial(GpuFrameUniforms* frame, DecodedSurface ds, uint2 pixelC
     }
 
     float3 indirectLight = float3(0.0);
-    // When ReSTIR DI is already integrating shadowed HDRI lighting, skip unshadowed procedural sky IBL to avoid double lighting.
+    float3 R = reflect(-ds.V, s.normal);
+    float skyInt = frame->sunColorAndSkyFallback.w;
+    float3 prefilteredSpec = EvaluateProceduralPrefilteredEnv(R, s.roughness, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
+
     bool restirIntegratingHdri = (pushConstants.restirDiTexIdx != 0u) && ((frame->rtFlags & k_RtFlagEnableHdriLights) != 0u);
-    if (!restirIntegratingHdri) {
-        float3 R = reflect(-ds.V, s.normal);
-        float skyInt = frame->sunColorAndSkyFallback.w;
-        float3 irradiance = EvaluateProceduralPrefilteredEnv(s.normal, 1.0, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
-        float3 prefilteredSpec = EvaluateProceduralPrefilteredEnv(R, s.roughness, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
-        indirectLight = EvaluateSplitSumIBL(s, ds.V, dfg, irradiance, prefilteredSpec);
+    if (pushConstants.diffuseGiTexIdx != 0u) {
+        // 1-Bounce RTGI + SHaRC indirect diffuse & specular (with energy-conserving Fresnel & roughness [0.55, 0.65] blend)
+        float3 diffGI = g_textures[pushConstants.diffuseGiTexIdx].Load(int3(pixelCoord, 0)).rgb;
+        float3 F = F_Schlick(NdotV, s.f0);
+        float3 kD = (1.0 - F) * (1.0 - s.metallic);
+        float3 diffuseIndirect = kD * s.albedo * diffGI * s.occlusion;
+
+        // Avoid double-counting sky reflections when ReSTIR DI already integrates HDRI specular directly.
+        float3 fallbackSpec = restirIntegratingHdri
+            ? float3(0.0)
+            : (prefilteredSpec * (s.f0 * dfg.x + dfg.y) * s.occlusion);
+        float3 specIndirect = fallbackSpec;
+        if (pushConstants.specularGiTexIdx != 0u) {
+            float4 specSample = g_textures[pushConstants.specularGiTexIdx].Load(int3(pixelCoord, 0));
+            float blend = smoothstep(0.55, 0.65, s.roughness);
+            specIndirect = (specSample.a >= 0.0)
+                ? lerp(specSample.rgb, fallbackSpec, blend)
+                : fallbackSpec;
+        }
+        indirectLight = diffuseIndirect + specIndirect;
+    } else {
+        // When ReSTIR DI is already integrating shadowed HDRI lighting, skip unshadowed procedural sky IBL to avoid double lighting.
+        if (!restirIntegratingHdri) {
+            float3 irradiance = EvaluateProceduralPrefilteredEnv(s.normal, 1.0, sunDir, frame->sunColorAndSkyFallback.rgb, skyInt);
+            indirectLight = EvaluateSplitSumIBL(s, ds.V, dfg, irradiance, prefilteredSpec);
+        }
     }
 
     return directLight + indirectLight + s.emissive;
@@ -238,7 +271,11 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 
     // 1. Sky Background — check sentinel BEFORE unmasking bit 31 phase tag
     if (rawMeshletID == 0xFFFFFFFFu || primitiveID == 0xFFFFFFFFu) {
-        outputHdrTexture[pixelCoord] = float4(EvaluateSkyBackground(frame, pixelCenter, extent), 1.0);
+        float3 skyRgb = EvaluateSkyBackground(frame, pixelCenter, extent);
+        if (pushConstants.accumFrameCount > 0u && frame->debugMode == 0u) {
+            accumHdrTexture[pixelCoord] = float4(skyRgb, 1.0);
+        }
+        outputHdrTexture[pixelCoord] = float4(skyRgb, 1.0);
         return;
     }
 
@@ -259,6 +296,17 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
             ? g_textures[pushConstants.shadowMaskTexIdx].Load(int3(pixelCoord, 0)).r
             : 1.0;
         outputHdrTexture[pixelCoord] = float4(shadowMask, shadowMask, shadowMask, 1.0);
+        return;
+    }
+    if (frame->debugMode == 12u) {
+        float3 visCol = float3(0.0);
+        if (pushConstants.guideNormalDepthTexIdx != 0u && pushConstants.diffuseGiTexIdx != 0u) {
+            float3 gNorm = g_textures[pushConstants.guideNormalDepthTexIdx].Load(int3(pixelCoord, 0)).xyz;
+            float hitT   = g_textures[pushConstants.diffuseGiTexIdx].Load(int3(pixelCoord, 0)).a;
+            float hitVis = (hitT >= 0.0) ? saturate(1.0 - exp(-hitT * 0.25)) : 0.0;
+            visCol = lerp(gNorm * 0.5 + 0.5, float3(hitVis, hitVis, hitVis), 0.35);
+        }
+        outputHdrTexture[pixelCoord] = float4(visCol, 1.0);
         return;
     }
     if (frame->debugMode == 15u) {
@@ -282,7 +330,29 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
         outputHdrTexture[pixelCoord] = float4(saturate(ds.baryLambda), 1.0);
         return;
     }
+    if (frame->debugMode == 13u) {
+        float3 cellCol = HashGridCellDebugColor(
+            ds.worldPos, ds.interpN, frame->cameraPosAndExposure.xyz, frame->hashGridMinCellSize
+        );
+        outputHdrTexture[pixelCoord] = float4(cellCol, 1.0);
+        return;
+    }
 
-    // 4. Shade PBR Material (or Material-Stage Debug Modes)
-    outputHdrTexture[pixelCoord] = float4(ShadePbrMaterial(frame, ds, pixelCoord), 1.0);
+    // 4. Shade PBR Material (or Material-Stage Debug Modes) + Optional Still-Camera Progressive Accumulation
+    float3 shadedRgb = ShadePbrMaterial(frame, ds, pixelCoord);
+    if (any(isnan(shadedRgb)) || any(isinf(shadedRgb))) {
+        shadedRgb = float3(0.0);
+    }
+    shadedRgb = max(shadedRgb, float3(0.0));
+    if (pushConstants.accumFrameCount > 0u && frame->debugMode == 0u) {
+        if (pushConstants.accumFrameCount > 1u) {
+            float3 prevRgb = accumHdrTexture[pixelCoord].rgb;
+            if (any(isnan(prevRgb)) || any(isinf(prevRgb))) {
+                prevRgb = shadedRgb;
+            }
+            shadedRgb = lerp(prevRgb, shadedRgb, 1.0 / float(pushConstants.accumFrameCount));
+        }
+        accumHdrTexture[pixelCoord] = float4(shadedRgb, 1.0);
+    }
+    outputHdrTexture[pixelCoord] = float4(shadedRgb, 1.0);
 }

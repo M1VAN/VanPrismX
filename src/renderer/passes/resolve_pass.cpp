@@ -86,6 +86,13 @@ ResolvePass::InitInternal(
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
                 .pImmutableSamplers = nullptr
+            },
+            {
+                .binding = 2,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+                .pImmutableSamplers = nullptr
             }
         },
         .externalDescriptorSetLayouts = std::move(externalLayouts),
@@ -111,7 +118,8 @@ void PushResolveDescriptors(
     VkPipelineLayout layout,
     uint32_t setIndex,
     VkImageView visView,
-    VkImageView hdrView
+    VkImageView hdrView,
+    VkImageView accumView
 ) noexcept {
     VkDescriptorImageInfo visImageInfo{
         .sampler = VK_NULL_HANDLE,
@@ -123,7 +131,12 @@ void PushResolveDescriptors(
         .imageView = hdrView,
         .imageLayout = VK_IMAGE_LAYOUT_GENERAL
     };
-    const VkWriteDescriptorSet descriptorWrites[2]{
+    VkDescriptorImageInfo accumImageInfo{
+        .sampler = VK_NULL_HANDLE,
+        .imageView = accumView,
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL
+    };
+    const VkWriteDescriptorSet descriptorWrites[3]{
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = VK_NULL_HANDLE,
@@ -141,9 +154,18 @@ void PushResolveDescriptors(
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             .pImageInfo = &hdrImageInfo
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 2,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .pImageInfo = &accumImageInfo
         }
     };
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, setIndex, 2u, descriptorWrites);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, setIndex, 3u, descriptorWrites);
 }
 
 } // namespace
@@ -193,6 +215,36 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         rhi::CmdImageBarriers(cmd, preBarriers);
     }
 
+    // Transition persistent FP32 progressive accumulation image when enabled
+    const bool accumActive = (params.accumImage != VK_NULL_HANDLE &&
+                              params.accumImageView != VK_NULL_HANDLE &&
+                              params.accumFrameCount > 0u);
+    if (accumActive) {
+        if (params.accumFrameCount == 1u) {
+            rhi::CmdImageBarrier(
+                cmd,
+                params.accumImage,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            );
+        } else {
+            rhi::CmdImageBarrier(
+                cmd,
+                params.accumImage,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+            );
+        }
+    }
+
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline->GetHandle());
 
     if (params.bindlessDescriptorSet != VK_NULL_HANDLE) {
@@ -214,7 +266,8 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         m_pipeline->GetLayout(),
         pushSetIndex,
         params.visibilityBuffer.GetImageView(),
-        params.hdrColorBuffer.GetImageView()
+        params.hdrColorBuffer.GetImageView(),
+        accumActive ? params.accumImageView : params.hdrColorBuffer.GetImageView()
     );
 
     ResolvePushConstants pushConstants{
@@ -226,6 +279,10 @@ void ResolvePass::Execute(VkCommandBuffer cmd, const ResolvePassParams& params) 
         .shadowMaskTexIdx = params.shadowMaskTexIdx,
         .restirDiTexIdx = params.restirDiTexIdx,
         .restirDupTexIdx = params.restirDupTexIdx,
+        .diffuseGiTexIdx = params.diffuseGiTexIdx,
+        .specularGiTexIdx = params.specularGiTexIdx,
+        .guideNormalDepthTexIdx = params.guideNormalDepthTexIdx,
+        .accumFrameCount = accumActive ? params.accumFrameCount : 0u,
         ._pad = 0u
     };
 

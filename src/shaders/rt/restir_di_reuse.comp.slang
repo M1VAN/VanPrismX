@@ -38,6 +38,7 @@ RaytracingAccelerationStructure tlas;
 Texture2D<float> duplicationTexture;
 
 [[vk::binding(3, 1)]]
+[[vk::image_format("rg8i")]]
 Texture2D<int2> reciprocalReuseTex;
 
 [[vk::binding(4, 1)]]
@@ -387,7 +388,8 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     if (any(isnan(vectorAccum)) || any(isinf(vectorAccum))) {
         vectorAccum = float3(0.0);
     }
-    vectorAccum = max(vectorAccum, float3(0.0));
+    // Clamp well below FP16 max (65504) to prevent +Inf firefly poisoning on grazing high-HDRI specular hits.
+    vectorAccum = clamp(vectorAccum, float3(0.0), float3(500.0));
 
     finalR.W = rawW;
     finalR.rgbVectorWeight = vectorAccum;

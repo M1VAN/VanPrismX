@@ -307,9 +307,9 @@ void DrawRenderControlsSection(RenderDiagnosticsInfo& renderInfo) noexcept {
         "Hi-Z Mip Preview",
         "Hi-Z Two-Phase (Green=P1, Magenta=P2)",
         "RT Sun Shadow Mask",
-        "(Phase 2.7) RTGI Hit/Normal",
-        "(Phase 2.7) Spatial Hash Grid",
-        "(Phase 2.7) SVGF Raw vs Denoised",
+        "RTGI HitT & Bounce Normal",
+        "SHaRC Spatial Hash Grid",
+        "(Phase 2.7c) SVGF Raw vs Denoised",
         "RT MASK Proceed() Heatmap",
         "ReSTIR DI Duplication Map"
     };
@@ -414,13 +414,23 @@ void DrawRayTracingSection(RtDiagnosticsInfo& rtInfo) noexcept {
         }
     }
 
+    ImGui::SliderFloat("Sun Intensity", &rtInfo.sunIntensity, 0.0f, 10.0f, "%.2f");
     ImGui::BeginDisabled(!rtInfo.rtSupported);
     ImGui::Checkbox("Enable RT Shadows", &rtInfo.enableRtShadows);
     ImGui::Checkbox("Enable ReSTIR DI (Emissive + HDRI)", &rtInfo.enableRestirDi);
+    ImGui::Checkbox("Enable 1-Bounce RTGI", &rtInfo.enableRtgi);
+    ImGui::Checkbox("Enable Spatial Hash Grid (SHaRC)", &rtInfo.enableHashGrid);
     ImGui::Checkbox("Enable Shadow Terminator Fix", &rtInfo.enableTerminatorFix);
     ImGui::SliderFloat("Sun Disk Angle (deg)", &rtInfo.sunDiskAngleDeg, 0.0f, 3.0f, "%.3f deg");
     ImGui::SliderFloat("Terminator Fix Strength", &rtInfo.terminatorFixStrength, 0.0f, 1.0f, "%.2f");
     ImGui::EndDisabled();
+
+    ImGui::Separator();
+    ImGui::Checkbox("Progressive Accumulation (Still Camera)", &rtInfo.enableProgressiveAccum);
+    if (rtInfo.enableProgressiveAccum) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.38f, 0.90f, 0.55f, 1.0f), "(%u spp)", rtInfo.accumSampleCount);
+    }
 }
 
 void DrawCameraSection(CameraDiagnosticsInfo& cameraInfo) noexcept {

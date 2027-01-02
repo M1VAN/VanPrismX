@@ -151,6 +151,8 @@ public RestirSurface DecodeRestirSurface(
     float3 n1 = OctDecode(a1.octNormal, false);
     float3 n2 = OctDecode(a2.octNormal, false);
     float3 interpN = normalize(Interpolate3(n0, n1, n2, bary.lambda));
+    float3 dNdx = Interpolate3(n0, n1, n2, bary.ddx);
+    float3 dNdy = Interpolate3(n0, n1, n2, bary.ddy);
     float3 faceN = (dot(rawCross, rawCross) > 1e-12) ? normalize(rawCross) : interpN;
     if (dot(faceN, interpN) < 0.0) {
         faceN = -faceN;
@@ -171,7 +173,8 @@ public RestirSurface DecodeRestirSurface(
 
     float3 albedo = baseSample.rgb * mat.baseColorFactor.rgb;
     float metallic = saturate(ormSample.b * mat.metallicFactor);
-    float roughness = max(saturate(ormSample.g * mat.roughnessFactor), 0.045);
+    float baseRoughness = max(saturate(ormSample.g * mat.roughnessFactor), 0.045);
+    float roughness = max(ApplyGeometricSpecularAA(baseRoughness, dNdx, dNdy), 0.045);
 
     float3 dielectricF0 = float3(pow((mat.ior - 1.0) / (mat.ior + 1.0), 2.0));
     float3 f0 = lerp(dielectricF0, albedo, metallic);

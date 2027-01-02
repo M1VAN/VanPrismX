@@ -7,6 +7,7 @@
 #include "rhi/vulkan/vk_check.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace vpx::renderer {
@@ -43,6 +44,8 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_hizPass(std::move(other.m_hizPass))
     , m_shadowRayPass(std::move(other.m_shadowRayPass))
     , m_restirDiPass(std::move(other.m_restirDiPass))
+    , m_rtgiPass(std::move(other.m_rtgiPass))
+    , m_accumHdrImage(std::move(other.m_accumHdrImage))
     , m_resolvePass(std::move(other.m_resolvePass))
     , m_toneMapPass(std::move(other.m_toneMapPass))
     , m_uiPass(std::move(other.m_uiPass))
@@ -59,11 +62,17 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_exposureEV(other.m_exposureEV)
     , m_hizMipPreview(other.m_hizMipPreview)
     , m_frameCounter(std::exchange(other.m_frameCounter, 0u))
+    , m_sunIntensity(other.m_sunIntensity)
     , m_sunDiskAngleDeg(other.m_sunDiskAngleDeg)
     , m_terminatorFixStrength(other.m_terminatorFixStrength)
     , m_enableRtShadows(other.m_enableRtShadows)
     , m_enableTerminatorFix(other.m_enableTerminatorFix)
     , m_enableRestirDi(other.m_enableRestirDi)
+    , m_enableRtgi(other.m_enableRtgi)
+    , m_enableHashGrid(other.m_enableHashGrid)
+    , m_enableProgressiveAccum(other.m_enableProgressiveAccum)
+    , m_accumFrameCount(std::exchange(other.m_accumFrameCount, 0u))
+    , m_lastAccumViewProj(other.m_lastAccumViewProj)
     , m_clearColor(other.m_clearColor)
     , m_resized(std::exchange(other.m_resized, false))
     , m_lastFrameTime(other.m_lastFrameTime)
@@ -90,6 +99,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_hizPass = std::move(other.m_hizPass);
         m_shadowRayPass = std::move(other.m_shadowRayPass);
         m_restirDiPass = std::move(other.m_restirDiPass);
+        m_rtgiPass = std::move(other.m_rtgiPass);
+        m_accumHdrImage = std::move(other.m_accumHdrImage);
         m_resolvePass = std::move(other.m_resolvePass);
         m_toneMapPass = std::move(other.m_toneMapPass);
         m_uiPass = std::move(other.m_uiPass);
@@ -106,11 +117,17 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_exposureEV = other.m_exposureEV;
         m_hizMipPreview = other.m_hizMipPreview;
         m_frameCounter = std::exchange(other.m_frameCounter, 0u);
+        m_sunIntensity = other.m_sunIntensity;
         m_sunDiskAngleDeg = other.m_sunDiskAngleDeg;
         m_terminatorFixStrength = other.m_terminatorFixStrength;
         m_enableRtShadows = other.m_enableRtShadows;
         m_enableTerminatorFix = other.m_enableTerminatorFix;
         m_enableRestirDi = other.m_enableRestirDi;
+        m_enableRtgi = other.m_enableRtgi;
+        m_enableHashGrid = other.m_enableHashGrid;
+        m_enableProgressiveAccum = other.m_enableProgressiveAccum;
+        m_accumFrameCount = std::exchange(other.m_accumFrameCount, 0u);
+        m_lastAccumViewProj = other.m_lastAccumViewProj;
         m_clearColor = other.m_clearColor;
         m_resized = std::exchange(other.m_resized, false);
         m_lastFrameTime = other.m_lastFrameTime;
@@ -148,7 +165,9 @@ void Renderer::Shutdown() noexcept {
     if (m_modelStreamer) {
         m_modelStreamer->ClearGpuResources();
     }
+    m_rtgiPass.reset();
     m_restirDiPass.reset();
+    m_accumHdrImage.reset();
     m_hdriEnv = {};
     m_dfgLut.image.reset();
     m_dfgLut.handle = {};
@@ -366,6 +385,37 @@ std::expected<void, RendererError> Renderer::InitPasses() noexcept {
             return std::unexpected(RendererError::PipelineCreationFailed);
         }
         m_restirDiPass = std::move(restirPassRes.value());
+
+        auto rtgiPassRes = RtgiPass::Create(*m_context, *m_bindlessHeap, {
+            .shaderDir = shaderDir,
+            .bindlessSetLayout = m_bindlessHeap->GetLayout(),
+            .width = swapExtent.width,
+            .height = swapExtent.height,
+            .debugName = "MainRtgiPass"
+        });
+        if (!rtgiPassRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create RtgiPass: {}", RtgiErrorToString(rtgiPassRes.error()));
+            return std::unexpected(RendererError::PipelineCreationFailed);
+        }
+        m_rtgiPass = std::move(rtgiPassRes.value());
+    }
+
+    {
+        const VkExtent2D swapExtent = m_swapchain->GetExtent();
+        auto accumRes = rhi::Image::Create({
+            .context = m_context.get(),
+            .width = swapExtent.width,
+            .height = swapExtent.height,
+            .mipLevels = 1u,
+            .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+            .usage = VK_IMAGE_USAGE_STORAGE_BIT,
+            .debugName = "ProgressiveAccum_RGBA32F"
+        });
+        if (!accumRes.has_value()) {
+            VPX_LOG_FATAL(Render, "Failed to create Progressive Accumulation image");
+            return std::unexpected(RendererError::InitializationFailed);
+        }
+        m_accumHdrImage = std::move(accumRes.value());
     }
 
     auto resolvePassRes = ResolvePass::Create(*m_context, {
@@ -500,6 +550,10 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         if (m_restirDiPass) {
             m_restirDiPass->InvalidateHistory();
         }
+        if (m_rtgiPass) {
+            m_rtgiPass->RequestHashGridReset();
+        }
+        m_accumFrameCount = 0u;
         if (m_asManager) {
             m_asManager->RequestBlasBuild();
         }
@@ -573,6 +627,33 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
             rtFlags |= k_RtFlagEnableHdriLights;
         }
     }
+    if (m_rtgiPass && m_enableRtgi) {
+        rtFlags |= k_RtFlagEnableRtgi;
+        if (m_enableHashGrid) {
+            rtFlags |= k_RtFlagEnableHashGrid;
+        }
+    }
+
+    // Update still-camera progressive accumulation sample counter
+    if (m_enableProgressiveAccum && m_debugMode == 0u) {
+        const glm::mat4 currVp = m_camera.GetViewProjectionMatrix();
+        bool cameraMoved = (m_accumFrameCount == 0u);
+        if (!cameraMoved) {
+            for (int c = 0; c < 4 && !cameraMoved; ++c) {
+                for (int r = 0; r < 4; ++r) {
+                    if (std::abs(currVp[c][r] - m_lastAccumViewProj[c][r]) > 1e-6f) {
+                        cameraMoved = true;
+                        break;
+                    }
+                }
+            }
+        }
+        m_accumFrameCount = cameraMoved ? 1u : (m_accumFrameCount + 1u);
+        m_lastAccumViewProj = currVp;
+    } else {
+        m_accumFrameCount = 0u;
+    }
+
     const GpuFrameUniforms frameUniforms = m_hizHistory.BuildFrameUniforms(FrameUniformsBuildInfo{
         .camera = &m_camera,
         .model = m_model.get(),
@@ -581,11 +662,15 @@ std::expected<bool, RendererError> Renderer::DrawFrame(
         .frameIndex = currentFrameIndex,
         .rtFrameCounter = m_frameCounter++,
         .rtFlags = rtFlags,
+        .sunIntensity = m_sunIntensity,
         .sunAngularRadiusRad = glm::radians(m_sunDiskAngleDeg),
         .dfgLutTexIdx = m_dfgLut.handle.IsValid() ? m_dfgLut.handle.GetIndex() : 0u,
         .envCubemapIdx = m_hdriEnv.GetEncodedCubemapIndex(),
         .hdriSatRectsAddr = m_hdriEnv.satRectsBuffer ? m_hdriEnv.satRectsBuffer->GetDeviceAddress() : 0u,
         .hdriSplitTreeAddr = m_hdriEnv.splitTreeBuffer ? m_hdriEnv.splitTreeBuffer->GetDeviceAddress() : 0u,
+        .hashGridAccumAddr = m_rtgiPass ? m_rtgiPass->GetHashGridAccumAddress() : 0u,
+        .hashGridResolvedAddr = m_rtgiPass ? m_rtgiPass->GetHashGridResolvedAddress() : 0u,
+        .hashGridMinCellSize = m_model ? std::clamp(m_model->GetBoundingRadius() * 0.005f, 0.002f, 0.1f) : 0.05f,
         .debugMode = m_debugMode,
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
@@ -683,9 +768,15 @@ bool Renderer::LoadHdriEnvironment(const std::filesystem::path& hdriPath) noexce
         }
     }
     m_hdriEnv = std::move(envRes.value());
+    // Default procedural sun off when an HDRI environment is loaded so the HDRI is the sole sky/sun source.
+    m_sunIntensity = 0.0f;
     if (m_restirDiPass) {
         m_restirDiPass->InvalidateHistory();
     }
+    if (m_rtgiPass) {
+        m_rtgiPass->RequestHashGridReset();
+    }
+    m_accumFrameCount = 0u;
     return true;
 }
 
@@ -732,6 +823,7 @@ RendererStats Renderer::GetStats() const noexcept {
         stats.hizHeight = hiz->GetHeight();
         stats.hizMipCount = hiz->GetMipCount();
     }
+    stats.accumSampleCount = m_accumFrameCount;
     stats.historyValid = m_hizHistory.IsHistoryValid();
     return stats;
 }
@@ -744,6 +836,7 @@ RendererSettings Renderer::GetSettings() const noexcept {
         .toneMapMode = m_toneMapMode,
         .exposureEV = m_exposureEV,
         .hizMipPreview = m_hizMipPreview,
+        .sunIntensity = m_sunIntensity,
         .sunDiskAngleDeg = m_sunDiskAngleDeg,
         .terminatorFixStrength = m_terminatorFixStrength,
         .cameraMode = m_camera.GetMode(),
@@ -752,7 +845,10 @@ RendererSettings Renderer::GetSettings() const noexcept {
         .enableTwoPhase = m_hizHistory.IsTwoPhaseEnabled(),
         .enableRtShadows = m_enableRtShadows,
         .enableTerminatorFix = m_enableTerminatorFix,
-        .enableRestirDi = m_enableRestirDi
+        .enableRestirDi = m_enableRestirDi,
+        .enableRtgi = m_enableRtgi,
+        .enableHashGrid = m_enableHashGrid,
+        .enableProgressiveAccum = m_enableProgressiveAccum
     };
     if (m_culler) {
         const auto& cullerSettings = m_culler->GetSettings();
@@ -764,10 +860,25 @@ RendererSettings Renderer::GetSettings() const noexcept {
 }
 
 void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
+    const float clampedSunIntensity = std::clamp(settings.sunIntensity, 0.0f, 10.0f);
+    const bool sunIntensityChanged = std::abs(m_sunIntensity - clampedSunIntensity) > 1e-4f;
+    const bool rtSettingsChanged =
+        (m_debugMode != settings.debugMode) ||
+        sunIntensityChanged ||
+        (std::abs(m_sunDiskAngleDeg - std::clamp(settings.sunDiskAngleDeg, 0.0f, 3.0f)) > 1e-5f) ||
+        (std::abs(m_terminatorFixStrength - std::clamp(settings.terminatorFixStrength, 0.0f, 1.0f)) > 1e-5f) ||
+        (m_enableRtShadows != settings.enableRtShadows) ||
+        (m_enableTerminatorFix != settings.enableTerminatorFix) ||
+        (m_enableRestirDi != settings.enableRestirDi) ||
+        (m_enableRtgi != settings.enableRtgi) ||
+        (m_enableHashGrid != settings.enableHashGrid) ||
+        (m_enableProgressiveAccum != settings.enableProgressiveAccum);
+
     m_debugMode = settings.debugMode;
     m_toneMapMode = settings.toneMapMode;
     m_exposureEV = settings.exposureEV;
     m_hizMipPreview = settings.hizMipPreview;
+    m_sunIntensity = clampedSunIntensity;
     m_sunDiskAngleDeg = std::clamp(settings.sunDiskAngleDeg, 0.0f, 3.0f);
     m_terminatorFixStrength = std::clamp(settings.terminatorFixStrength, 0.0f, 1.0f);
     m_enableRtShadows = settings.enableRtShadows;
@@ -776,6 +887,15 @@ void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
         m_restirDiPass->InvalidateHistory();
     }
     m_enableRestirDi = settings.enableRestirDi;
+    if ((m_enableHashGrid != settings.enableHashGrid || m_enableRtgi != settings.enableRtgi || sunIntensityChanged) && m_rtgiPass) {
+        m_rtgiPass->RequestHashGridReset();
+    }
+    m_enableRtgi = settings.enableRtgi;
+    m_enableHashGrid = settings.enableHashGrid;
+    m_enableProgressiveAccum = settings.enableProgressiveAccum;
+    if (rtSettingsChanged) {
+        m_accumFrameCount = 0u;
+    }
 
     m_hizHistory.SetHiZEnabled(settings.enableHiZ);
     m_hizHistory.SetTwoPhaseEnabled(settings.enableTwoPhase);
@@ -798,6 +918,10 @@ void Renderer::ApplySettings(const RendererSettings& settings) noexcept {
         if (m_restirDiPass) {
             m_restirDiPass->InvalidateHistory();
         }
+        if (m_rtgiPass) {
+            m_rtgiPass->RequestHashGridReset();
+        }
+        m_accumFrameCount = 0u;
         m_hizHistory.InvalidateHistory();
     }
 }
@@ -886,9 +1010,10 @@ void Renderer::RecordRenderPasses(
         });
     }
 
-    // 1d. Inline Ray-Traced Sun Shadows (keeps ResolvePass 100% RT-free!)
+    // 1d. Inline Ray-Traced Sun Shadows (skipped when procedural sun intensity == 0.0)
     ShadowMaskBuffer* shadowMask = m_targets ? m_targets->GetShadowMask() : nullptr;
     const bool ranShadowPass = m_enableRtShadows &&
+                               (m_sunIntensity > 0.0f) &&
                                (m_shadowRayPass != nullptr) &&
                                (shadowMask != nullptr &&
                                 shadowMask->GetImage() != VK_NULL_HANDLE &&
@@ -908,11 +1033,14 @@ void Renderer::RecordRenderPasses(
     }
 
     // 1e. Emissive + HDRI Many-Light ReSTIR DI (zero-cost skip when scene has no emissive tris and no HDRI)
+    const uint32_t currentRtFrame = (m_frameCounter > 0u) ? (m_frameCounter - 1u) : 0u;
     const bool hasRestirLights = (m_model && m_model->GetEmissiveTriangleCount() > 0u) ||
                                  (m_hdriEnv.satRectsBuffer != nullptr && m_hdriEnv.cubemapHandle.IsValid());
     const bool ranRestirDi = m_enableRestirDi &&
                              hasRestirLights &&
-                             (m_restirDiPass != nullptr) &&
+                             (m_restirDiPass != nullptr &&
+                              m_restirDiPass->GetWidth() == extent.width &&
+                              m_restirDiPass->GetHeight() == extent.height) &&
                              (m_asManager != nullptr && m_asManager->HasValidTlas());
     if (ranRestirDi) {
         m_restirDiPass->Execute(cmd, RestirDiExecuteParams{
@@ -921,8 +1049,28 @@ void Renderer::RecordRenderPasses(
             .bindlessDescriptorSet = bindlessSet,
             .frameUniformsAddress = frameUniformsAddr,
             .screenExtent = extent,
-            .frameCounter = m_frameCounter,
+            .frameCounter = currentRtFrame,
             .visBufferAlreadyShaderRead = ranShadowPass,
+            .gpuProfileCtx = m_tracyGpuCtx
+        });
+    }
+
+    // 1f. 1-Bounce RTGI (Spherical-Cap VNDF) + 32 MiB SHaRC Spatial Hash Grid
+    const bool ranRtgi = m_enableRtgi &&
+                         (m_rtgiPass != nullptr &&
+                          m_rtgiPass->GetWidth() == extent.width &&
+                          m_rtgiPass->GetHeight() == extent.height) &&
+                         (m_asManager != nullptr && m_asManager->HasValidTlas());
+    if (ranRtgi) {
+        m_rtgiPass->Execute(cmd, RtgiExecuteParams{
+            .visibilityBuffer = m_targets->GetVisibilityBuffer(),
+            .tlas = m_asManager->GetTlasHandle(),
+            .bindlessDescriptorSet = bindlessSet,
+            .frameUniformsAddress = frameUniformsAddr,
+            .screenExtent = extent,
+            .frameCounter = currentRtFrame,
+            .enableHashGrid = m_enableHashGrid,
+            .visBufferAlreadyShaderRead = ranShadowPass || ranRestirDi,
             .gpuProfileCtx = m_tracyGpuCtx
         });
     }
@@ -941,7 +1089,13 @@ void Renderer::RecordRenderPasses(
         .shadowMaskTexIdx = ranShadowPass ? m_targets->GetShadowMaskTexIdx() : 0u,
         .restirDiTexIdx = ranRestirDi ? m_restirDiPass->GetDirectRadianceTexIdx() : 0u,
         .restirDupTexIdx = ranRestirDi ? m_restirDiPass->GetDuplicationMapTexIdx() : 0u,
-        .visBufferAlreadyShaderRead = ranShadowPass || ranRestirDi,
+        .diffuseGiTexIdx = ranRtgi ? m_rtgiPass->GetRawDiffuseGiTexIdx() : 0u,
+        .specularGiTexIdx = ranRtgi ? m_rtgiPass->GetRawSpecularGiTexIdx() : 0u,
+        .guideNormalDepthTexIdx = ranRtgi ? m_rtgiPass->GetGuideNormalDepthTexIdx() : 0u,
+        .accumImage = m_accumHdrImage ? m_accumHdrImage->GetHandle() : VK_NULL_HANDLE,
+        .accumImageView = m_accumHdrImage ? m_accumHdrImage->GetView() : VK_NULL_HANDLE,
+        .accumFrameCount = m_accumFrameCount,
+        .visBufferAlreadyShaderRead = ranShadowPass || ranRestirDi || ranRtgi,
         .gpuProfileCtx = m_tracyGpuCtx
     });
 
@@ -1003,6 +1157,31 @@ void Renderer::HandleResize(uint32_t width, uint32_t height) noexcept {
             targetsResized = false;
         }
     }
+    if (m_rtgiPass) {
+        if (auto res = m_rtgiPass->Resize(newExtent.width, newExtent.height); !res) {
+            VPX_LOG_ERROR(Render, "RtgiPass::Resize failed: {}", RtgiErrorToString(res.error()));
+            targetsResized = false;
+        }
+    }
+    if (m_context) {
+        m_accumHdrImage.reset();
+        auto accumRes = rhi::Image::Create({
+            .context = m_context.get(),
+            .width = newExtent.width,
+            .height = newExtent.height,
+            .mipLevels = 1u,
+            .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+            .usage = VK_IMAGE_USAGE_STORAGE_BIT,
+            .debugName = "ProgressiveAccum_RGBA32F"
+        });
+        if (accumRes.has_value()) {
+            m_accumHdrImage = std::move(accumRes.value());
+        } else {
+            VPX_LOG_ERROR(Render, "Failed to resize Progressive Accumulation image");
+            targetsResized = false;
+        }
+    }
+    m_accumFrameCount = 0u;
 
     m_hizHistory.InvalidateHistory();
     m_camera.SetAspect(static_cast<float>(newExtent.width) / static_cast<float>(newExtent.height));

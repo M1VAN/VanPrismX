@@ -64,8 +64,8 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 
     if (pickHdri) {
         float4* satRects = (float4*)frame->hdriSatRectsAddr;
-        uint sampleIdx = (idx + frame->frameIndex * 2654435761u);
-        uint V = reversebits(sampleIdx);
+        // Hash per-candidate index so every 1024-entry tile covers all 4096 SAT leaves uniformly (no 8x8 tile lock).
+        uint V = reversebits(PcgHash(rng));
         float3 dir;
         float pdfOmega;
         SampleHdriNonUniformZpp(V, satRects, dir, pdfOmega);

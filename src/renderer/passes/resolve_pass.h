@@ -39,6 +39,12 @@ struct ResolvePassParams {
     uint32_t shadowMaskTexIdx = 0;
     uint32_t restirDiTexIdx = 0;
     uint32_t restirDupTexIdx = 0;
+    uint32_t diffuseGiTexIdx = 0;
+    uint32_t specularGiTexIdx = 0;
+    uint32_t guideNormalDepthTexIdx = 0;
+    VkImage accumImage = VK_NULL_HANDLE;
+    VkImageView accumImageView = VK_NULL_HANDLE;
+    uint32_t accumFrameCount = 0; // 0 = progressive accumulation disabled; >= 1 = active sample count
     bool visBufferAlreadyShaderRead = false;
     TracyVkCtx gpuProfileCtx = nullptr;
 };
@@ -52,9 +58,13 @@ struct alignas(8) ResolvePushConstants {
     uint32_t shadowMaskTexIdx = 0;
     uint32_t restirDiTexIdx = 0;
     uint32_t restirDupTexIdx = 0;
+    uint32_t diffuseGiTexIdx = 0;
+    uint32_t specularGiTexIdx = 0;
+    uint32_t guideNormalDepthTexIdx = 0;
+    uint32_t accumFrameCount = 0;
     uint32_t _pad = 0;
 };
-static_assert(sizeof(ResolvePushConstants) == 48, "ResolvePushConstants must be exactly 48 bytes");
+static_assert(sizeof(ResolvePushConstants) == 64, "ResolvePushConstants must be exactly 64 bytes");
 
 // Pass Creation Info
 struct ResolvePassCreateInfo {

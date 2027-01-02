@@ -83,13 +83,18 @@ void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGui
     ::vpx::ui::RtDiagnosticsInfo rtInfo{
         .blasUncompactedBytes = stats.blasUncompactedBytes,
         .blasCompactedBytes = stats.blasCompactedBytes,
+        .accumSampleCount = stats.accumSampleCount,
+        .sunIntensity = settings.sunIntensity,
         .sunDiskAngleDeg = settings.sunDiskAngleDeg,
         .terminatorFixStrength = settings.terminatorFixStrength,
         .rtSupported = stats.rtSupported,
         .blasCompacted = stats.blasCompacted,
         .enableRtShadows = settings.enableRtShadows,
         .enableTerminatorFix = settings.enableTerminatorFix,
-        .enableRestirDi = settings.enableRestirDi
+        .enableRestirDi = settings.enableRestirDi,
+        .enableRtgi = settings.enableRtgi,
+        .enableHashGrid = settings.enableHashGrid,
+        .enableProgressiveAccum = settings.enableProgressiveAccum
     };
 
     imgui.DrawDiagnostics(stats.frameTimeMs, stats.fps, stats.vramGB, stats.gpuName, &camInfo, &cullingInfo, &renderInfo, &rtInfo);
@@ -99,11 +104,15 @@ void BuildDiagnosticsFrame(::vpx::renderer::Renderer& renderer, ::vpx::ui::ImGui
     settings.toneMapMode = renderInfo.toneMapMode;
     settings.exposureEV = renderInfo.exposureEV;
     settings.hizMipPreview = renderInfo.hizMipPreview;
+    settings.sunIntensity = rtInfo.sunIntensity;
     settings.sunDiskAngleDeg = rtInfo.sunDiskAngleDeg;
     settings.terminatorFixStrength = rtInfo.terminatorFixStrength;
     settings.enableRtShadows = rtInfo.enableRtShadows;
     settings.enableTerminatorFix = rtInfo.enableTerminatorFix;
     settings.enableRestirDi = rtInfo.enableRestirDi;
+    settings.enableRtgi = rtInfo.enableRtgi;
+    settings.enableHashGrid = rtInfo.enableHashGrid;
+    settings.enableProgressiveAccum = rtInfo.enableProgressiveAccum;
     settings.enableFrustum = cullingInfo.enableFrustum;
     settings.enableCone = cullingInfo.enableCone;
     settings.enableHiZ = cullingInfo.enableHiZ;

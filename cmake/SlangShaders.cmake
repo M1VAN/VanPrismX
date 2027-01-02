@@ -29,6 +29,8 @@ set(SHADER_COMMON_FILES
     "${SHADER_SRC_DIR}/common/rt_shadow.slang"
     "${SHADER_SRC_DIR}/common/hdri_sampling.slang"
     "${SHADER_SRC_DIR}/common/restir_di.slang"
+    "${SHADER_SRC_DIR}/common/rt_sampling.slang"
+    "${SHADER_SRC_DIR}/common/spatial_hash_grid.slang"
 )
 
 if(NOT VPX_SANITIZER STREQUAL "OFF")
@@ -94,6 +96,8 @@ vpx_add_slang_shader("rt/restir_di_presample.comp.slang"         compute  "resti
 vpx_add_slang_shader("rt/restir_di_initial.comp.slang"           compute  "restir_di_initial.comp.spv" "spvRayQueryKHR")
 vpx_add_slang_shader("rt/restir_di_duplication.comp.slang"       compute  "restir_di_duplication.comp.spv")
 vpx_add_slang_shader("rt/restir_di_reuse.comp.slang"             compute  "restir_di_reuse.comp.spv" "spvRayQueryKHR")
+vpx_add_slang_shader("rt/rtgi_trace.comp.slang"                  compute  "rtgi_trace.comp.spv" "spvRayQueryKHR")
+vpx_add_slang_shader("rt/hash_grid_resolve.comp.slang"           compute  "hash_grid_resolve.comp.spv")
 
 add_custom_target(vpx_shaders ALL
     DEPENDS
@@ -115,6 +119,8 @@ add_custom_target(vpx_shaders ALL
         "${SHADER_BIN_DIR}/restir_di_initial.comp.spv"
         "${SHADER_BIN_DIR}/restir_di_duplication.comp.spv"
         "${SHADER_BIN_DIR}/restir_di_reuse.comp.spv"
+        "${SHADER_BIN_DIR}/rtgi_trace.comp.spv"
+        "${SHADER_BIN_DIR}/hash_grid_resolve.comp.spv"
 )
 
 if(VPX_BUILD_TESTS)

@@ -8,7 +8,7 @@ from typing import Any
 
 EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
     "GpuFrameUniforms": (
-        832,
+        848,
         {
             "viewProj": 0,
             "invViewProj": 64,
@@ -60,7 +60,10 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "emissiveTriangleCount": 800,
             "restirReuseTexIdx": 804,
             "totalEmissiveFlux": 816,
-            "_pad3": 820,
+            "hashGridMinCellSize": 820,
+            "hashGridAccumAddr": 824,
+            "hashGridResolvedAddr": 832,
+            "_pad3": 840,
         },
     ),
     "GpuCullCounters": (
@@ -172,6 +175,30 @@ EXPECTED_STRUCTS: dict[str, tuple[int, dict[str, int]]] = {
             "randomSeed": 52,
             "octLightNormal": 56,
             "targetPdf": 60,
+        },
+    ),
+    "GpuHashGridAccumCell": (
+        32,
+        {
+            "keyLo": 0,
+            "keyHi": 4,
+            "accumR": 8,
+            "accumG": 12,
+            "accumB": 16,
+            "sampleCount": 20,
+            "lastUsedFrame": 24,
+            "_pad": 28,
+        },
+    ),
+    "GpuHashGridResolvedCell": (
+        32,
+        {
+            "keyLo": 0,
+            "keyHi": 4,
+            "radiance": 8,
+            "sampleCount": 20,
+            "lastUsedFrame": 24,
+            "_pad": 28,
         },
     ),
 }
